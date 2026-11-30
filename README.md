@@ -36,10 +36,20 @@ Os valores das curvas predefinidas podem mudar entre versões; a curva **Persona
 
 ### Perfis por aplicativo e energia
 
-- Monitora processos configurados pelo usuário e pode associar a eles um perfil térmico e uma curva de ventoinha.
+- Monitora processos configurados pelo usuário e pode associar a eles um perfil térmico, uma curva de ventoinha e um preset de áudio do EasyEffects.
+- Na tela de perfis por aplicativo, lista jogos encontrados nos metadados locais da Steam, Heroic e Lutris. Ao criar uma regra, é possível selecionar um jogo da lista; o DAMX sugere um nome de processo que pode ser editado antes de salvar.
 - Ao encerrar o aplicativo monitorado, restaura o perfil padrão definido nas regras.
 - Opcionalmente, troca o perfil ao conectar à tomada, usar a bateria ou atingir o limite de bateria configurado.
 - O gerenciamento de CPU é opcional e pode ajustar Turbo Boost, EPP e limite de desempenho. Ele vem desativado por padrão.
+
+### Integração com EasyEffects
+
+- A página **EasyEffects** aparece no menu dedicado. A integração é opcional e detecta instalações nativas e Flatpak.
+- Escolha um preset de saída global para usar como padrão e aplique-o pelo DAMX. A lista pode ser atualizada após criar ou importar presets no EasyEffects.
+- Associe um preset a cada dispositivo de saída. O DAMX acompanha a saída padrão de áudio e aplica o preset correspondente quando ela muda; a detecção usa `pactl` ou `wpctl`.
+- Regras de aplicativos podem selecionar um preset de áudio diferente enquanto o aplicativo estiver ativo. A prioridade é: preset específico do aplicativo, preset associado à saída atual e preset global.
+- Ao terminar uma regra de aplicativo, o DAMX restaura o preset definido para a saída ou o preset global. Se nenhum deles estiver definido, tenta restaurar o preset que estava ativo antes da troca automática.
+- O DAMX lista presets de saída locais do EasyEffects. A integração não instala EasyEffects nem cria ou altera os arquivos de preset.
 
 ### Interface, CLI e KDE
 
@@ -51,6 +61,7 @@ Os valores das curvas predefinidas podem mudar entre versões; a curva **Persona
 
 - Linux em notebook Acer com as interfaces de hardware compatíveis.
 - Python 3.10 ou mais recente, PyQt6 com QtNetwork e `psutil` para o monitoramento de processos.
+- Para os recursos de áudio: EasyEffects instalado e presets de saída disponíveis. A associação por dispositivo também requer `pactl` (PulseAudio/PipeWire-Pulse) ou `wpctl` (WirePlumber).
 - Para compilar o driver incluído: `make`, compilador C e os headers correspondentes ao kernel em execução.
 - Em kernels que exigem assinatura de módulos, o módulo externo pode não carregar sem assinatura apropriada. Consulte a configuração de Secure Boot e assinatura da sua distribuição.
 

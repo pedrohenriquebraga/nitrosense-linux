@@ -46,6 +46,7 @@ class AppRuleManager:
             "enabled": True,
             "default_profile": "balanced",
             "default_audio_preset": "",
+            "audio_device_presets": {},
             "check_interval_seconds": 2.0,
             "apps": [
                 {

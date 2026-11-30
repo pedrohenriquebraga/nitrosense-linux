@@ -36,10 +36,20 @@ Preset values may change between releases; the **Custom** curve is user-editable
 
 ### Per-app profiles and power options
 
-- Monitor user-configured processes and associate each one with a thermal profile and fan curve.
+- Monitor user-configured processes and associate each one with a thermal profile, fan curve, and EasyEffects audio preset.
+- The per-app page lists games found in local Steam, Heroic, and Lutris metadata. When creating a rule, select a game from the list; DAMX suggests a process name that you can edit before saving.
 - Restore the configured default profile when a monitored application exits.
 - Optionally switch profiles when AC power is connected or disconnected, or when the battery reaches a configured threshold.
 - Optional CPU management can adjust Turbo Boost, EPP, and the performance limit. It is disabled by default.
+
+### EasyEffects integration
+
+- The dedicated **EasyEffects** page appears in the menu. This optional integration detects native and Flatpak installations.
+- Choose a global output preset as the default and apply it from DAMX. Refresh the list after creating or importing presets in EasyEffects.
+- Assign a preset to each output device. DAMX watches the default audio output and applies its preset when it changes; device detection uses `pactl` or `wpctl`.
+- App rules can select a different audio preset while the app is active. Priority is: app-specific preset, preset assigned to the current output, then global preset.
+- When an app rule ends, DAMX restores the preset assigned to the output or the global preset. If neither is configured, DAMX tries to restore the preset that was active before the automatic switch.
+- DAMX lists local EasyEffects output presets. It does not install EasyEffects or create or modify preset files.
 
 ### GUI, CLI, and KDE
 
@@ -51,6 +61,7 @@ Preset values may change between releases; the **Custom** curve is user-editable
 
 - Linux on an Acer laptop that exposes compatible hardware interfaces.
 - Python 3.10 or newer, PyQt6 with QtNetwork, and `psutil` for process monitoring.
+- Audio features require EasyEffects and at least one output preset. Per-device assignments also require `pactl` (PulseAudio/PipeWire-Pulse) or `wpctl` (WirePlumber).
 - To build the included driver: `make`, a C compiler, and headers matching the running kernel.
 - On kernels that enforce module signing, an unsigned external module may not load unless it is signed appropriately. Check your distribution's Secure Boot and module-signing configuration.
 

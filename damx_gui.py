@@ -54,7 +54,8 @@ try:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
     from damx_games import find_installed_games
-    from damx_easyeffects import get_easyeffects_command, get_output_presets, load_output_preset, get_last_loaded_output_preset
+    from damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
+                                 get_last_loaded_output_preset, get_output_devices, get_default_output_device)
     from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -64,7 +65,8 @@ except ImportError:
     from .damx_core import DAMXHardwareController
     from .damx_autoprofile import AppRuleManager, AppProfileWatcher
     from .damx_games import find_installed_games
-    from .damx_easyeffects import get_easyeffects_command, get_output_presets, load_output_preset, get_last_loaded_output_preset
+    from .damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
+                                  get_last_loaded_output_preset, get_output_devices, get_default_output_device)
     from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from .damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -1171,6 +1173,8 @@ class MainWindow(QMainWindow):
         self._active_app_rule: Optional[Dict[str, Any]] = None
         self._audio_restore_preset: Optional[str] = None
         self._audio_current_preset: Optional[str] = None
+        self._audio_current_device: str = ""
+        self._device_audio_restore_preset: Optional[str] = None
 
         self._init_ui()
         self._init_tray()
@@ -1185,6 +1189,12 @@ class MainWindow(QMainWindow):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._refresh_metrics)
         self.refresh_timer.start(1500)
+
+        self.audio_device_timer = QTimer(self)
+        self.audio_device_timer.timeout.connect(self._refresh_audio_device_state)
+        self.audio_device_timer.setInterval(2500)
+        if getattr(self, "_easyeffects_available", False):
+            self.audio_device_timer.start()
 
         self._refresh_metrics()
 
@@ -1767,8 +1777,8 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 16px; font-weight: 900; color: #ff2e4c;")
         layout.addWidget(title)
         description = QLabel(
-            "Escolha um preset de saída padrão. Regras de aplicativos podem aplicar um preset diferente "
-            "automaticamente enquanto o aplicativo estiver aberto."
+            "Escolha um preset padrão. Regras por aplicativo têm prioridade; sem uma regra específica, "
+            "o DAMX usa o preset associado à saída atual e depois o padrão global."
         )
         description.setWordWrap(True)
         description.setStyleSheet("color: #8c95a6;")
@@ -1785,7 +1795,7 @@ class MainWindow(QMainWindow):
         group_layout = QVBoxLayout(group)
         group_layout.setSpacing(10)
         help_label = QLabel(
-            "Este preset é aplicado quando nenhum aplicativo com uma regra de áudio específica estiver ativo."
+            "Usado como fallback quando não há preset definido para o aplicativo nem para a saída atual."
         )
         help_label.setWordWrap(True)
         help_label.setStyleSheet("color: #8c95a6;")
@@ -1809,9 +1819,59 @@ class MainWindow(QMainWindow):
         self.audio_status_lbl = QLabel("")
         self.audio_status_lbl.setWordWrap(True)
         layout.addWidget(self.audio_status_lbl)
+
+        device_group = QGroupBox("PRESETS POR DISPOSITIVO DE SAÍDA")
+        self.audio_device_group = device_group
+        device_layout = QVBoxLayout(device_group)
+        device_layout.setSpacing(10)
+        device_help = QLabel(
+            "Associe um preset a cada saída. O DAMX detecta a troca do dispositivo padrão e aplica a associação; regras específicas de aplicativo têm prioridade."
+        )
+        device_help.setWordWrap(True)
+        device_help.setStyleSheet("color: #8c95a6;")
+        device_layout.addWidget(device_help)
+
+        device_form = QHBoxLayout()
+        self.audio_device_combo = QComboBox()
+        self.audio_device_combo.setMinimumWidth(220)
+        device_form.addWidget(self.audio_device_combo, 1)
+        self.audio_device_preset_combo = QComboBox()
+        self.audio_device_preset_combo.setMinimumWidth(180)
+        self.audio_device_preset_combo.addItem("Selecionar preset...", "")
+        for preset in get_output_presets():
+            self.audio_device_preset_combo.addItem(preset, preset)
+        device_form.addWidget(self.audio_device_preset_combo, 1)
+        self.audio_device_save_btn = QPushButton("Salvar associação")
+        self.audio_device_save_btn.clicked.connect(self._save_audio_device_preset)
+        device_form.addWidget(self.audio_device_save_btn)
+        self.audio_device_refresh_btn = QPushButton("Atualizar dispositivos")
+        self.audio_device_refresh_btn.clicked.connect(self._refresh_audio_devices)
+        device_form.addWidget(self.audio_device_refresh_btn)
+        device_layout.addLayout(device_form)
+
+        self.audio_device_table = QTableWidget()
+        self.audio_device_table.setColumnCount(2)
+        self.audio_device_table.setHorizontalHeaderLabels(["Dispositivo", "Preset EasyEffects"])
+        self.audio_device_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.audio_device_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.audio_device_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.audio_device_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.audio_device_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        device_layout.addWidget(self.audio_device_table)
+        self.audio_device_remove_btn = QPushButton("Remover associação selecionada")
+        self.audio_device_remove_btn.clicked.connect(self._remove_audio_device_preset)
+        device_layout.addWidget(self.audio_device_remove_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        self.audio_device_status_lbl = QLabel("")
+        self.audio_device_status_lbl.setWordWrap(True)
+        device_layout.addWidget(self.audio_device_status_lbl)
+        layout.addWidget(device_group)
         layout.addStretch()
 
         self._refresh_easyeffects_presets()
+        self._refresh_audio_devices()
+        self._audio_current_device = get_default_output_device()
+        if self._audio_current_device:
+            self._refresh_audio_device_state(force=True)
 
     def _init_page_acer(self):
         layout = QVBoxLayout(self.page_acer)
@@ -2220,6 +2280,7 @@ class MainWindow(QMainWindow):
             return
         presets = get_output_presets()
         installed = bool(get_easyeffects_command())
+        self._easyeffects_available = installed
         previous = self.rule_manager.config.get("default_audio_preset", "")
         combo.blockSignals(True)
         combo.clear()
@@ -2233,10 +2294,116 @@ class MainWindow(QMainWindow):
         self.audio_not_installed_lbl.setVisible(not installed)
         self.audio_refresh_btn.setEnabled(installed)
         self.audio_apply_btn.setEnabled(installed and bool(presets))
+        self.audio_device_group.setEnabled(installed)
+        device_preset_combo = getattr(self, "audio_device_preset_combo", None)
+        if device_preset_combo is not None:
+            previous_device_preset = device_preset_combo.currentData()
+            device_preset_combo.blockSignals(True)
+            device_preset_combo.clear()
+            device_preset_combo.addItem("Selecionar preset...", "")
+            for preset in presets:
+                device_preset_combo.addItem(preset, preset)
+            selected_device_preset = device_preset_combo.findData(previous_device_preset)
+            device_preset_combo.setCurrentIndex(max(0, selected_device_preset))
+            device_preset_combo.blockSignals(False)
+        device_combo = getattr(self, "audio_device_combo", None)
+        save_device_btn = getattr(self, "audio_device_save_btn", None)
+        if save_device_btn is not None:
+            save_device_btn.setEnabled(installed and bool(presets) and device_combo is not None and device_combo.count() > 0)
         if installed and not presets:
             self.audio_status_lbl.setText("Nenhum preset de saída encontrado. Crie ou importe um preset no EasyEffects e atualize a lista.")
         elif not installed:
             self.audio_status_lbl.setText("")
+
+    def _refresh_audio_devices(self):
+        device_combo = getattr(self, "audio_device_combo", None)
+        if device_combo is None:
+            return
+        previous = device_combo.currentData()
+        devices = get_output_devices()
+        self._audio_devices_by_id = {device["id"]: device["name"] for device in devices}
+        device_combo.blockSignals(True)
+        device_combo.clear()
+        for device in devices:
+            device_combo.addItem(f"{device['name']} ({device['id']})", device["id"])
+        preferred_device = previous or get_default_output_device()
+        if preferred_device:
+            preferred_index = device_combo.findData(preferred_device)
+            if preferred_index >= 0:
+                device_combo.setCurrentIndex(preferred_index)
+        device_combo.blockSignals(False)
+        device_combo.setEnabled(bool(devices) and self._easyeffects_available)
+        self.audio_device_refresh_btn.setEnabled(self._easyeffects_available)
+        self.audio_device_save_btn.setEnabled(bool(devices) and self._easyeffects_available and len(get_output_presets()) > 0)
+        if not devices:
+            self.audio_device_status_lbl.setText("Nenhum dispositivo de saída foi encontrado pelo PipeWire/PulseAudio.")
+        else:
+            self.audio_device_status_lbl.setText("")
+        self._render_audio_device_mappings()
+
+    def _render_audio_device_mappings(self):
+        mappings = self.rule_manager.config.get("audio_device_presets", {})
+        self.audio_device_table.setRowCount(len(mappings))
+        for row, (device_id, preset) in enumerate(sorted(mappings.items(), key=lambda item: item[0].casefold())):
+            display_name = self._audio_devices_by_id.get(device_id, device_id)
+            device_item = QTableWidgetItem(display_name)
+            device_item.setData(Qt.ItemDataRole.UserRole, device_id)
+            self.audio_device_table.setItem(row, 0, device_item)
+            self.audio_device_table.setItem(row, 1, QTableWidgetItem(preset))
+
+    def _save_audio_device_preset(self):
+        device_id = self.audio_device_combo.currentData()
+        preset = self.audio_device_preset_combo.currentData()
+        if not device_id or not preset:
+            self.audio_device_status_lbl.setText("Selecione um dispositivo e um preset antes de salvar.")
+            return
+        mappings = self.rule_manager.config.setdefault("audio_device_presets", {})
+        mappings[device_id] = preset
+        self.rule_manager.save_config()
+        self._render_audio_device_mappings()
+        self.audio_device_status_lbl.setText(f"'{preset}' será usado em {self._audio_devices_by_id.get(device_id, device_id)}.")
+        if device_id == get_default_output_device() and not (self._active_app_rule or {}).get("audio_preset"):
+            self._refresh_audio_device_state(force=True)
+
+    def _remove_audio_device_preset(self):
+        row = self.audio_device_table.currentRow()
+        if row < 0:
+            self.audio_device_status_lbl.setText("Selecione uma associação na lista para removê-la.")
+            return
+        item = self.audio_device_table.item(row, 0)
+        device_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if device_id:
+            self.rule_manager.config.setdefault("audio_device_presets", {}).pop(device_id, None)
+            self.rule_manager.save_config()
+            self._render_audio_device_mappings()
+            self.audio_device_status_lbl.setText("Associação removida.")
+            if device_id == get_default_output_device():
+                self._refresh_audio_device_state(force=True)
+
+    def _resolve_context_audio_preset(self) -> str:
+        active_rule = self._active_app_rule or {}
+        if active_rule.get("audio_preset"):
+            return active_rule["audio_preset"]
+        device_preset = self.rule_manager.config.get("audio_device_presets", {}).get(self._audio_current_device)
+        return device_preset or self.rule_manager.config.get("default_audio_preset", "") or ""
+
+    def _refresh_audio_device_state(self, force: bool = False):
+        current_device = get_default_output_device()
+        if not current_device or (current_device == self._audio_current_device and not force):
+            return
+        self._audio_current_device = current_device
+        target = self._resolve_context_audio_preset()
+        if target:
+            if not self._device_audio_restore_preset:
+                self._device_audio_restore_preset = get_last_loaded_output_preset() or None
+            if target != self._audio_current_preset:
+                self._apply_audio_preset(target)
+            device_name = self._audio_devices_by_id.get(current_device, current_device)
+            self.audio_device_status_lbl.setText(f"Saída atual: {device_name} — preset ativo: {target}")
+        elif not (self._active_app_rule or {}).get("audio_preset") and self._device_audio_restore_preset:
+            if self._device_audio_restore_preset != self._audio_current_preset:
+                self._apply_audio_preset(self._device_audio_restore_preset)
+            self.audio_device_status_lbl.setText("Saída sem associação; preset de áudio anterior restaurado.")
 
     def _on_default_audio_preset_changed(self, _index):
         combo = getattr(self, "default_audio_preset_combo", None)
@@ -2246,7 +2413,7 @@ class MainWindow(QMainWindow):
         self.rule_manager.config["default_audio_preset"] = selected
         self.rule_manager.save_config()
         if not self._active_app_rule or not self._active_app_rule.get("audio_preset"):
-            self._apply_audio_preset(selected)
+            self._apply_audio_preset(self._resolve_context_audio_preset())
 
     def _apply_default_audio_preset(self):
         combo = getattr(self, "default_audio_preset_combo", None)
@@ -2568,12 +2735,12 @@ class MainWindow(QMainWindow):
             self.matched_app_label.setStyleSheet("color: #ff2e4c; font-weight: 800;")
             self.home_app_lbl.setText(f"App Ativo: {app_name} ({prof})")
             self.home_app_lbl.setStyleSheet("color: #ff2e4c; font-weight: 700; font-size: 12px;")
-            target_audio = active_rule.get("audio_preset") or self.rule_manager.config.get("default_audio_preset", "")
+            target_audio = self._resolve_context_audio_preset()
             if target_audio:
                 if target_audio != self._audio_current_preset:
                     self._apply_audio_preset(target_audio)
             elif previous_rule and previous_rule.get("audio_preset"):
-                restore = self.rule_manager.config.get("default_audio_preset", "") or self._audio_restore_preset or ""
+                restore = self._audio_restore_preset or ""
                 if restore != self._audio_current_preset:
                     self._apply_audio_preset(restore)
         else:
@@ -2581,7 +2748,7 @@ class MainWindow(QMainWindow):
             self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
             self.home_app_lbl.setText("App Monitorado: Nenhum em execução")
             self.home_app_lbl.setStyleSheet("color: #8c95a6; font-size: 12px;")
-            restore = self.rule_manager.config.get("default_audio_preset", "") or self._audio_restore_preset or ""
+            restore = self._resolve_context_audio_preset() or self._audio_restore_preset or ""
             if restore and restore != self._audio_current_preset:
                 self._apply_audio_preset(restore)
             self._audio_restore_preset = None
