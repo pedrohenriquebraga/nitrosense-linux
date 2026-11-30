@@ -9,6 +9,7 @@ import sys
 import math
 import time
 import json
+import re
 import socket
 import logging
 from typing import Optional, Dict, Any, List, Tuple
@@ -52,6 +53,7 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 try:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
+    from damx_games import find_installed_games
     from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -60,6 +62,7 @@ try:
 except ImportError:
     from .damx_core import DAMXHardwareController
     from .damx_autoprofile import AppRuleManager, AppProfileWatcher
+    from .damx_games import find_installed_games
     from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from .damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -934,6 +937,9 @@ class AddAppDialog(QDialog):
         form.addRow("Executável / Processo:", self.pattern_edit)
 
         picker_layout = QHBoxLayout()
+        self.pick_game_btn = QPushButton("Selecionar jogo instalado...")
+        self.pick_game_btn.clicked.connect(self._open_installed_game_picker)
+        picker_layout.addWidget(self.pick_game_btn)
         self.pick_proc_btn = QPushButton("Selecionar dos Apps Abertos Agora...")
         self.pick_proc_btn.clicked.connect(self._open_process_picker)
         picker_layout.addWidget(self.pick_proc_btn)
@@ -977,6 +983,56 @@ class AddAppDialog(QDialog):
             c_idx = self.curve_combo.findText(curv)
             if c_idx >= 0:
                 self.curve_combo.setCurrentIndex(c_idx)
+
+    def _open_installed_game_picker(self):
+        games = find_installed_games()
+        diag = QDialog(self)
+        diag.setWindowTitle("Selecionar jogo instalado")
+        diag.resize(520, 420)
+        diag.setStyleSheet(NITROSENSE_STYLE)
+        layout = QVBoxLayout(diag)
+        note = QLabel("Escolha um jogo para preencher o nome e sugerir o processo. Confira o processo antes de salvar, pois o executável pode variar.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        table = QTableWidget()
+        table.setColumnCount(2)
+        table.setHorizontalHeaderLabels(["Jogo", "Launcher"])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setRowCount(len(games))
+        for row, game in enumerate(games):
+            table.setItem(row, 0, QTableWidgetItem(game["name"]))
+            table.setItem(row, 1, QTableWidgetItem(game["launcher"]))
+        if games:
+            table.selectRow(0)
+        layout.addWidget(table)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("Cancelar")
+        cancel.clicked.connect(diag.reject)
+        buttons.addWidget(cancel)
+        select = QPushButton("Usar jogo selecionado")
+        select.setProperty("class", "primaryVivid")
+        select.setEnabled(bool(games))
+        buttons.addWidget(select)
+
+        def use_game():
+            row = table.currentRow()
+            if row >= 0:
+                name = games[row]["name"]
+                self.name_edit.setText(name)
+                suggested_pattern = re.sub(r"[^a-zA-Z0-9_-]", "", name).lower()
+                self.pattern_edit.setText(suggested_pattern)
+                diag.accept()
+
+        select.clicked.connect(use_game)
+        layout.addLayout(buttons)
+        if self.parent() is not None and hasattr(self.parent(), "ui_language"):
+            translate_widget_tree(diag, self.parent().ui_language)
+        diag.exec()
 
     def _open_process_picker(self):
         diag = QDialog(self)
@@ -1621,6 +1677,10 @@ class MainWindow(QMainWindow):
         self.add_app_btn.clicked.connect(self._on_add_app)
         actions_row.addWidget(self.add_app_btn)
 
+        self.installed_games_btn = QPushButton("Listar jogos instalados")
+        self.installed_games_btn.clicked.connect(self._show_installed_games)
+        actions_row.addWidget(self.installed_games_btn)
+
         self.edit_app_btn = QPushButton("Editar Regra")
         self.edit_app_btn.clicked.connect(self._on_edit_app)
         actions_row.addWidget(self.edit_app_btn)
@@ -1638,6 +1698,36 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(actions_row)
         self._load_app_table()
+
+    def _show_installed_games(self):
+        games = find_installed_games()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Jogos instalados")
+        dialog.resize(560, 420)
+        layout = QVBoxLayout(dialog)
+        note = QLabel("Jogos encontrados nos metadados locais da Steam, Heroic e Lutris.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        table = QTableWidget()
+        table.setColumnCount(2)
+        table.setHorizontalHeaderLabels(["Jogo", "Launcher"])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setRowCount(len(games))
+        for row, game in enumerate(games):
+            table.setItem(row, 0, QTableWidgetItem(game["name"]))
+            table.setItem(row, 1, QTableWidgetItem(game["launcher"]))
+        layout.addWidget(table)
+        if not games:
+            empty = QLabel("Nenhum jogo instalado foi encontrado. Verifique se os launchers usam os diretórios padrão.")
+            empty.setWordWrap(True)
+            layout.addWidget(empty)
+        close_btn = QPushButton("Fechar")
+        close_btn.clicked.connect(dialog.accept)
+        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        translate_widget_tree(dialog, self.ui_language)
+        dialog.exec()
 
     # --- PAGE 3: RECURSOS ACER NITROSENSE ---
 
