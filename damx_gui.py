@@ -54,6 +54,7 @@ try:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
     from damx_games import find_installed_games
+    from damx_easyeffects import get_easyeffects_command, get_output_presets, load_output_preset, get_last_loaded_output_preset
     from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -63,6 +64,7 @@ except ImportError:
     from .damx_core import DAMXHardwareController
     from .damx_autoprofile import AppRuleManager, AppProfileWatcher
     from .damx_games import find_installed_games
+    from .damx_easyeffects import get_easyeffects_command, get_output_presets, load_output_preset, get_last_loaded_output_preset
     from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
     from .damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
@@ -895,7 +897,8 @@ class TemperatureHistoryWidget(QWidget):
 
 class AddAppDialog(QDialog):
     def __init__(self, parent=None, available_profiles: Optional[List[str]] = None,
-                 available_curves: Optional[List[str]] = None, existing_rule: Optional[Dict] = None):
+                 available_curves: Optional[List[str]] = None, existing_rule: Optional[Dict] = None,
+                 available_audio_presets: Optional[List[str]] = None):
         super().__init__(parent)
         self.setWindowTitle("Configurar Regra de Aplicativo" if not existing_rule else "Editar Regra")
         self.resize(540, 460)
@@ -911,6 +914,9 @@ class AddAppDialog(QDialog):
             "Personalizado"
         ])
         self.existing_rule = existing_rule
+        self.available_audio_presets = list(available_audio_presets or [])
+        if existing_rule and existing_rule.get("audio_preset") and existing_rule["audio_preset"] not in self.available_audio_presets:
+            self.available_audio_presets.append(existing_rule["audio_preset"])
 
         layout = QVBoxLayout(self)
         layout.setSpacing(14)
@@ -954,6 +960,13 @@ class AddAppDialog(QDialog):
         self.curve_combo.addItems(self.available_curves)
         form.addRow("Curva Térmica Acústica:", self.curve_combo)
 
+        self.audio_preset_combo = None
+        if self.available_audio_presets:
+            self.audio_preset_combo = QComboBox()
+            self.audio_preset_combo.addItem("Usar padrão de áudio", "")
+            self.audio_preset_combo.addItems(self.available_audio_presets)
+            form.addRow("Preset EasyEffects:", self.audio_preset_combo)
+
         layout.addLayout(form)
         layout.addStretch()
 
@@ -983,6 +996,10 @@ class AddAppDialog(QDialog):
             c_idx = self.curve_combo.findText(curv)
             if c_idx >= 0:
                 self.curve_combo.setCurrentIndex(c_idx)
+            if self.audio_preset_combo is not None:
+                audio_preset = self.existing_rule.get("audio_preset", "")
+                audio_index = self.audio_preset_combo.findText(audio_preset) if audio_preset else 0
+                self.audio_preset_combo.setCurrentIndex(max(0, audio_index))
 
     def _open_installed_game_picker(self):
         games = find_installed_games()
@@ -1097,6 +1114,9 @@ class AddAppDialog(QDialog):
             "pattern": self.pattern_edit.text().strip().lower(),
             "profile": self.profile_combo.currentText(),
             "fan_curve": curve,
+            "audio_preset": self.audio_preset_combo.currentText()
+                if self.audio_preset_combo is not None and self.audio_preset_combo.currentData() != ""
+                else "",
             "match_type": "name_or_cmdline",
             "enabled": True
         }
@@ -1149,6 +1169,8 @@ class MainWindow(QMainWindow):
         self._power_enforce_until: float = 0.0
         self._power_manual_override: bool = False
         self._active_app_rule: Optional[Dict[str, Any]] = None
+        self._audio_restore_preset: Optional[str] = None
+        self._audio_current_preset: Optional[str] = None
 
         self._init_ui()
         self._init_tray()
@@ -1282,8 +1304,9 @@ class MainWindow(QMainWindow):
             ("🏠   PAINEL INICIAL", 0),
             ("🌀   CURVAS DE FAN", 1),
             ("🎮   PERFIS POR APP", 2),
-            ("🔋   RECURSOS ACER", 3),
-            ("⚙️   SISTEMA", 4),
+            ("🎧   EASYEFFECTS", 3),
+            ("🔋   RECURSOS ACER", 4),
+            ("⚙️   SISTEMA", 5),
         ]
 
         for text, idx in nav_items:
@@ -1343,6 +1366,10 @@ class MainWindow(QMainWindow):
         self.page_apps = QWidget()
         self._init_page_apps()
         self.pages.addWidget(self.page_apps)
+
+        self.page_audio = QWidget()
+        self._init_page_audio()
+        self.pages.addWidget(self.page_audio)
 
         self.page_acer = QWidget()
         self._init_page_acer()
@@ -1661,11 +1688,12 @@ class MainWindow(QMainWindow):
 
         self.app_table = QTableWidget()
         self.app_table.setAlternatingRowColors(True)
-        self.app_table.setColumnCount(5)
-        self.app_table.setHorizontalHeaderLabels(["Ativo", "Aplicativo / Jogo", "Processo", "Modo NitroSense", "Curva Associada"])
+        self.app_table.setColumnCount(6)
+        self.app_table.setHorizontalHeaderLabels(["Ativo", "Aplicativo / Jogo", "Processo", "Modo NitroSense", "Curva Associada", "Preset de Áudio"])
         self.app_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.app_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.app_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.app_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.app_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.app_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         layout.addWidget(self.app_table)
@@ -1730,6 +1758,60 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     # --- PAGE 3: RECURSOS ACER NITROSENSE ---
+
+    def _init_page_audio(self):
+        layout = QVBoxLayout(self.page_audio)
+        layout.setSpacing(14)
+
+        title = QLabel("EASYEFFECTS — PRESETS DE ÁUDIO")
+        title.setStyleSheet("font-size: 16px; font-weight: 900; color: #ff2e4c;")
+        layout.addWidget(title)
+        description = QLabel(
+            "Escolha um preset de saída padrão. Regras de aplicativos podem aplicar um preset diferente "
+            "automaticamente enquanto o aplicativo estiver aberto."
+        )
+        description.setWordWrap(True)
+        description.setStyleSheet("color: #8c95a6;")
+        layout.addWidget(description)
+
+        self.audio_not_installed_lbl = QLabel(
+            "EasyEffects não foi detectado. Instale-o para listar e aplicar presets de áudio."
+        )
+        self.audio_not_installed_lbl.setWordWrap(True)
+        self.audio_not_installed_lbl.setStyleSheet("color: #ffb300; font-weight: 700;")
+        layout.addWidget(self.audio_not_installed_lbl)
+
+        group = QGroupBox("PRESET DE ÁUDIO PADRÃO")
+        group_layout = QVBoxLayout(group)
+        group_layout.setSpacing(10)
+        help_label = QLabel(
+            "Este preset é aplicado quando nenhum aplicativo com uma regra de áudio específica estiver ativo."
+        )
+        help_label.setWordWrap(True)
+        help_label.setStyleSheet("color: #8c95a6;")
+        group_layout.addWidget(help_label)
+
+        row = QHBoxLayout()
+        self.default_audio_preset_combo = QComboBox()
+        self.default_audio_preset_combo.setMinimumWidth(240)
+        self.default_audio_preset_combo.currentIndexChanged.connect(self._on_default_audio_preset_changed)
+        row.addWidget(self.default_audio_preset_combo, 1)
+        self.audio_refresh_btn = QPushButton("Atualizar lista")
+        self.audio_refresh_btn.clicked.connect(self._refresh_easyeffects_presets)
+        row.addWidget(self.audio_refresh_btn)
+        self.audio_apply_btn = QPushButton("Aplicar preset padrão")
+        self.audio_apply_btn.setProperty("class", "primaryVivid")
+        self.audio_apply_btn.clicked.connect(self._apply_default_audio_preset)
+        row.addWidget(self.audio_apply_btn)
+        group_layout.addLayout(row)
+        layout.addWidget(group)
+
+        self.audio_status_lbl = QLabel("")
+        self.audio_status_lbl.setWordWrap(True)
+        layout.addWidget(self.audio_status_lbl)
+        layout.addStretch()
+
+        self._refresh_easyeffects_presets()
 
     def _init_page_acer(self):
         layout = QVBoxLayout(self.page_acer)
@@ -2132,6 +2214,59 @@ class MainWindow(QMainWindow):
         layout.addWidget(auto_group)
         layout.addStretch()
 
+    def _refresh_easyeffects_presets(self):
+        combo = getattr(self, "default_audio_preset_combo", None)
+        if combo is None:
+            return
+        presets = get_output_presets()
+        installed = bool(get_easyeffects_command())
+        previous = self.rule_manager.config.get("default_audio_preset", "")
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Sem preset padrão", "")
+        for preset in presets:
+            combo.addItem(preset, preset)
+        selected = combo.findData(previous)
+        combo.setCurrentIndex(max(0, selected))
+        combo.setEnabled(installed and bool(presets))
+        combo.blockSignals(False)
+        self.audio_not_installed_lbl.setVisible(not installed)
+        self.audio_refresh_btn.setEnabled(installed)
+        self.audio_apply_btn.setEnabled(installed and bool(presets))
+        if installed and not presets:
+            self.audio_status_lbl.setText("Nenhum preset de saída encontrado. Crie ou importe um preset no EasyEffects e atualize a lista.")
+        elif not installed:
+            self.audio_status_lbl.setText("")
+
+    def _on_default_audio_preset_changed(self, _index):
+        combo = getattr(self, "default_audio_preset_combo", None)
+        if combo is None:
+            return
+        selected = combo.currentData() or ""
+        self.rule_manager.config["default_audio_preset"] = selected
+        self.rule_manager.save_config()
+        if not self._active_app_rule or not self._active_app_rule.get("audio_preset"):
+            self._apply_audio_preset(selected)
+
+    def _apply_default_audio_preset(self):
+        combo = getattr(self, "default_audio_preset_combo", None)
+        if combo is not None:
+            self._apply_audio_preset(combo.currentData() or "")
+
+    def _apply_audio_preset(self, preset: str) -> bool:
+        if not preset:
+            self.audio_status_lbl.setText("Nenhum preset padrão selecionado.")
+            return False
+        try:
+            load_output_preset(preset)
+            self._audio_current_preset = preset
+            self.audio_status_lbl.setText(f"Preset ativo: {preset}")
+            return True
+        except (RuntimeError, ValueError) as exc:
+            logger.warning("Falha ao aplicar preset EasyEffects '%s': %s", preset, exc)
+            self.audio_status_lbl.setText(f"Falha ao aplicar '{preset}': {exc}")
+            return False
+
     # --- Curve Node Cards Management ---
 
     def _render_node_cards(self, points: List[Tuple[int, int]]):
@@ -2420,6 +2555,9 @@ class MainWindow(QMainWindow):
         translate_widget_tree(self, self.ui_language)
 
     def _on_app_state_changed(self, active_rule):
+        previous_rule = self._active_app_rule
+        if active_rule and not previous_rule and get_easyeffects_command():
+            self._audio_restore_preset = get_last_loaded_output_preset() or None
         self._active_app_rule = active_rule
         if active_rule:
             app_name = active_rule.get("name")
@@ -2430,11 +2568,23 @@ class MainWindow(QMainWindow):
             self.matched_app_label.setStyleSheet("color: #ff2e4c; font-weight: 800;")
             self.home_app_lbl.setText(f"App Ativo: {app_name} ({prof})")
             self.home_app_lbl.setStyleSheet("color: #ff2e4c; font-weight: 700; font-size: 12px;")
+            target_audio = active_rule.get("audio_preset") or self.rule_manager.config.get("default_audio_preset", "")
+            if target_audio:
+                if target_audio != self._audio_current_preset:
+                    self._apply_audio_preset(target_audio)
+            elif previous_rule and previous_rule.get("audio_preset"):
+                restore = self.rule_manager.config.get("default_audio_preset", "") or self._audio_restore_preset or ""
+                if restore != self._audio_current_preset:
+                    self._apply_audio_preset(restore)
         else:
             self.matched_app_label.setText("Nenhum app monitorado em execução")
             self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
             self.home_app_lbl.setText("App Monitorado: Nenhum em execução")
             self.home_app_lbl.setStyleSheet("color: #8c95a6; font-size: 12px;")
+            restore = self.rule_manager.config.get("default_audio_preset", "") or self._audio_restore_preset or ""
+            if restore and restore != self._audio_current_preset:
+                self._apply_audio_preset(restore)
+            self._audio_restore_preset = None
 
     def _load_app_table(self):
         apps = self.rule_manager.config.get("apps", [])
@@ -2455,6 +2605,7 @@ class MainWindow(QMainWindow):
             self.app_table.setItem(row, 2, QTableWidgetItem(app.get("pattern", "")))
             self.app_table.setItem(row, 3, QTableWidgetItem(app.get("profile", "").upper()))
             self.app_table.setItem(row, 4, QTableWidgetItem(app.get("fan_curve", "Padrão do Sistema")))
+            self.app_table.setItem(row, 5, QTableWidgetItem(app.get("audio_preset") or "Padrão"))
 
     def _toggle_rule_enabled(self, rule_id, enabled):
         for app in self.rule_manager.config.get("apps", []):
@@ -2469,7 +2620,9 @@ class MainWindow(QMainWindow):
 
     def _on_add_app(self):
         curves = list(self.curve_manager.config.get("presets", {}).keys())
-        diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves)
+        audio_presets = get_output_presets() if get_easyeffects_command() else []
+        diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves,
+                            available_audio_presets=audio_presets)
         self._apply_dialog_language(diag)
         if diag.exec() == QDialog.DialogCode.Accepted:
             data = diag.get_rule_data()
@@ -2478,7 +2631,8 @@ class MainWindow(QMainWindow):
                 pattern=data["pattern"],
                 profile=data["profile"],
                 fan_curve=data["fan_curve"],
-                match_type=data["match_type"]
+                match_type=data["match_type"],
+                audio_preset=data["audio_preset"]
             )
             self._load_app_table()
 
@@ -2491,7 +2645,9 @@ class MainWindow(QMainWindow):
         if row < len(apps):
             rule = apps[row]
             curves = list(self.curve_manager.config.get("presets", {}).keys())
-            diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves, existing_rule=rule)
+            audio_presets = get_output_presets() if get_easyeffects_command() else []
+            diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves,
+                                existing_rule=rule, available_audio_presets=audio_presets)
             self._apply_dialog_language(diag)
             if diag.exec() == QDialog.DialogCode.Accepted:
                 new_data = diag.get_rule_data()

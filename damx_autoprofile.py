@@ -45,6 +45,7 @@ class AppRuleManager:
         return {
             "enabled": True,
             "default_profile": "balanced",
+            "default_audio_preset": "",
             "check_interval_seconds": 2.0,
             "apps": [
                 {
@@ -100,6 +101,7 @@ class AppRuleManager:
                         app.pop("fan_gpu", None)
                         if "fan_curve" not in app:
                             app["fan_curve"] = "Padrão do Sistema"
+                        app.setdefault("audio_preset", "")
 
                     for k, v in defaults.items():
                         if k not in data:
@@ -123,7 +125,8 @@ class AppRuleManager:
 
     def add_rule(self, name: str, pattern: str, profile: str,
                  fan_curve: str = "Padrão do Sistema",
-                 match_type: str = "name_or_cmdline") -> Dict[str, Any]:
+                 match_type: str = "name_or_cmdline",
+                 audio_preset: str = "") -> Dict[str, Any]:
         rule = {
             "id": f"app_{int(time.time() * 1000)}",
             "name": name,
@@ -131,6 +134,7 @@ class AppRuleManager:
             "match_type": match_type,
             "profile": profile,
             "fan_curve": fan_curve,
+            "audio_preset": audio_preset,
             "enabled": True
         }
         self.config["apps"].append(rule)
@@ -210,7 +214,12 @@ class AppProfileWatcher:
         if not self.rule_manager.config.get("enabled", True):
             return None
 
-        apps = self.rule_manager.config.get("apps", [])
+        # Specific game rules must win over broad launcher rules such as "steam".
+        apps = sorted(
+            self.rule_manager.config.get("apps", []),
+            key=lambda rule: len(str(rule.get("pattern", "")).strip()),
+            reverse=True,
+        )
         for rule in apps:
             if not rule.get("enabled", True):
                 continue
@@ -267,6 +276,11 @@ class AppProfileWatcher:
                     closed_rule = self.active_rule
                     logger.info(f"Target app closed ({closed_rule.get('name')}). Checking post-game cooldown.")
                     self.active_rule = None
+                    if self.on_app_changed:
+                        try:
+                            self.on_app_changed(None)
+                        except Exception:
+                            pass
 
                     # --- Resfriamento Pós-Jogo (#2) ---
                     fan_cfg = getattr(self, "_fan_config", {})
@@ -313,12 +327,6 @@ class AppProfileWatcher:
 
                     if self.curve_worker:
                         self.curve_worker.set_app_curve_override(None)
-
-                    if self.on_app_changed:
-                        try:
-                            self.on_app_changed(None)
-                        except Exception:
-                            pass
 
             except Exception as e:
                 logger.error(f"Error in watcher loop: {e}")
