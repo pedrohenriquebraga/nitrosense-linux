@@ -51,11 +51,11 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 try:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
-    from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, PROFILE_CURVE_MAP
+    from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
 except ImportError:
     from .damx_core import DAMXHardwareController
     from .damx_autoprofile import AppRuleManager, AppProfileWatcher
-    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, PROFILE_CURVE_MAP
+    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
 
 
 NITROSENSE_STYLE = """
@@ -1992,19 +1992,9 @@ class MainWindow(QMainWindow):
             self._render_node_cards(curve.points)
             self._update_preset_info_text(synced)
 
-    def _apply_fan_curve_for_mode(self, profile: str):
-        """Select the fan curve matching a mode without altering Linux's power/performance profile."""
-        target_curve = PROFILE_CURVE_MAP.get((profile or "").strip().lower(), "Normal")
-        if self.sync_mode_cb.isChecked():
-            self.sync_mode_cb.setChecked(False)
-        if self.preset_combo.findText(target_curve) >= 0:
-            self.preset_combo.setCurrentText(target_curve)
-
     def _on_header_mode_clicked(self, profile: str):
         self._power_manual_override = True
         self._power_enforce_until = 0.0
-        if not self.curve_manager.config.get("manage_os_power_profile", False):
-            self._apply_fan_curve_for_mode(profile)
         ok, msg = self.hardware.set_thermal_profile(profile)
         if ok:
             if self.curve_manager.config.get("manage_os_power_profile", False):
@@ -2089,8 +2079,6 @@ class MainWindow(QMainWindow):
         if checked:
             self._power_manual_override = True
             self._power_enforce_until = 0.0
-            if not self.curve_manager.config.get("manage_os_power_profile", False):
-                self._apply_fan_curve_for_mode(profile)
             ok, msg = self.hardware.set_thermal_profile(profile)
             if ok:
                 if self.curve_manager.config.get("manage_os_power_profile", False):
@@ -2492,8 +2480,6 @@ class MainWindow(QMainWindow):
     def _apply_profile_and_sync(
         self, profile: str, notify_msg: Optional[str] = None, allow_prompt: bool = True
     ) -> bool:
-        if not self.curve_manager.config.get("manage_os_power_profile", False):
-            self._apply_fan_curve_for_mode(profile)
         ok, _ = self.hardware.set_thermal_profile(profile, allow_prompt=allow_prompt)
         if not ok:
             return False
