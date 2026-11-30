@@ -25,7 +25,9 @@ Os nomes abaixo são os nomes usados atualmente no aplicativo:
 | **Turbo** | Prioriza refrigeração, com rotação alta desde temperaturas mais baixas. |
 | **Personalizado** | Permite definir os próprios pontos de temperatura e velocidade. |
 
-Os valores das curvas predefinidas podem mudar entre versões; a curva **Personalizado** é editável pelo usuário. A porcentagem representa o comando enviado ao hardware; a velocidade real depende do notebook, do firmware e do controle embarcado (EC). As curvas não garantem um nível específico de ruído ou temperatura.
+Os valores das curvas predefinidas podem mudar entre versões; as curvas personalizadas são editáveis pelo usuário. A porcentagem representa o comando enviado ao hardware; a velocidade real depende do notebook, do firmware e do controle embarcado (EC). As curvas não garantem um nível específico de ruído ou temperatura.
+
+O menu de curvas permite criar, duplicar, renomear e excluir várias curvas personalizadas. No modal de edição, arraste os nós no gráfico para ajustar os pontos; dê duplo clique no gráfico para adicionar um nó e clique com o botão direito em um nó para removê-lo. Cada curva precisa manter pelo menos dois nós.
 
 ### Controle e monitoramento
 
@@ -38,6 +40,7 @@ Os valores das curvas predefinidas podem mudar entre versões; a curva **Persona
 
 - Monitora processos configurados pelo usuário e pode associar a eles um perfil térmico, uma curva de ventoinha e um preset de áudio do EasyEffects.
 - Na tela de perfis por aplicativo, lista jogos encontrados nos metadados locais da Steam, Heroic e Lutris. Ao criar uma regra, é possível selecionar um jogo da lista; o DAMX sugere um nome de processo que pode ser editado antes de salvar.
+- Diagnostica regras habilitadas com padrões sobrepostos e ações diferentes. O relatório mostra qual regra vence: o padrão mais longo tem prioridade e empates seguem a ordem da tabela.
 - Ao encerrar o aplicativo monitorado, restaura o perfil padrão definido nas regras.
 - Opcionalmente, troca o perfil ao conectar à tomada, usar a bateria ou atingir o limite de bateria configurado.
 - O gerenciamento de CPU é opcional e pode ajustar Turbo Boost, EPP e limite de desempenho. Ele vem desativado por padrão.

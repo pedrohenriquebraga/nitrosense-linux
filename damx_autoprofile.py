@@ -158,6 +158,52 @@ class AppRuleManager:
                 return True
         return False
 
+    def find_conflicts(self) -> List[Dict[str, Any]]:
+        """Find enabled rules with overlapping patterns and different actions."""
+        apps = self.config.get("apps", [])
+        conflicts = []
+
+        def can_overlap(first: Dict[str, Any], second: Dict[str, Any]) -> bool:
+            p1 = str(first.get("pattern", "")).strip().lower()
+            p2 = str(second.get("pattern", "")).strip().lower()
+            if not p1 or not p2:
+                return False
+            t1 = first.get("match_type", "name_or_cmdline")
+            t2 = second.get("match_type", "name_or_cmdline")
+            if t1 == "name_exact" and t2 == "name_exact":
+                return p1 == p2
+            if t1 == "name_exact":
+                return p2 in p1
+            if t2 == "name_exact":
+                return p1 in p2
+            return p1 in p2 or p2 in p1
+
+        for i, first in enumerate(apps):
+            if not first.get("enabled", True):
+                continue
+            first_action = (first.get("profile"), first.get("fan_curve"), first.get("audio_preset", ""))
+            for second in apps[i + 1:]:
+                if not second.get("enabled", True) or not can_overlap(first, second):
+                    continue
+                second_action = (second.get("profile"), second.get("fan_curve"), second.get("audio_preset", ""))
+                if first_action == second_action:
+                    continue
+                first_pattern = str(first.get("pattern", "")).strip()
+                second_pattern = str(second.get("pattern", "")).strip()
+                if len(first_pattern) >= len(second_pattern):
+                    winner, loser = first, second
+                else:
+                    winner, loser = second, first
+                conflicts.append({
+                    "first": first,
+                    "second": second,
+                    "winner": winner,
+                    "loser": loser,
+                    "reason": "Padrões idênticos" if first_pattern.casefold() == second_pattern.casefold()
+                        else "Um padrão está contido no outro",
+                })
+        return conflicts
+
 
 class AppProfileWatcher:
     """
@@ -230,13 +276,14 @@ class AppProfileWatcher:
 
             match_type = rule.get("match_type", "name_or_cmdline")
             for pname, pcmd in processes:
-                if match_type == "name_exact" and pname == pattern:
-                    return rule
-                elif match_type == "name_contains" and pattern in pname:
-                    return rule
+                if match_type == "name_exact":
+                    matches = pname == pattern
+                elif match_type == "name_contains":
+                    matches = pattern in pname
                 else:
-                    if pattern in pname or pattern in pcmd:
-                        return rule
+                    matches = pattern in pname or pattern in pcmd
+                if matches:
+                    return rule
         return None
 
     def _monitor_loop(self):

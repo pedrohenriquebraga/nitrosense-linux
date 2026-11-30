@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QLineEdit,
     QFormLayout, QMessageBox, QGroupBox, QFrame, QRadioButton,
     QButtonGroup, QListWidget, QAbstractItemView, QSpinBox, QSlider,
-    QScrollArea, QSystemTrayIcon, QMenu, QSizePolicy
+    QScrollArea, QSystemTrayIcon, QMenu, QSizePolicy, QInputDialog
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QPointF, QRectF
 from PyQt6.QtGui import (
@@ -56,7 +56,7 @@ try:
     from damx_games import find_installed_games
     from damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
                                  get_last_loaded_output_preset, get_output_devices, get_default_output_device)
-    from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
+    from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, BUILTIN_CURVE_NAMES, DEFAULT_CURVE_NAME
     from damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
         translate, translate_widget_tree,
@@ -67,7 +67,7 @@ except ImportError:
     from .damx_games import find_installed_games
     from .damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
                                   get_last_loaded_output_preset, get_output_devices, get_default_output_device)
-    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
+    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, BUILTIN_CURVE_NAMES, DEFAULT_CURVE_NAME
     from .damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
         translate, translate_widget_tree,
@@ -544,117 +544,13 @@ class NitroRadialGauge(QWidget):
         painter.drawText(QRectF(0, rpm_y + 22, w, 16), Qt.AlignmentFlag.AlignCenter, f"{translate('VENTOINHA', _ui_language())}{pct_txt}")
 
 
-class PointNodeCard(QFrame):
-    """
-    NitroSense-styled interactive card for a fan curve control point (capped at configurable acoustic ceiling).
-    """
-    point_changed = pyqtSignal()
-    point_deleted = pyqtSignal(object)
-
-    def __init__(self, index: int, temp: int, speed: int, max_speed: int = 80, parent=None):
-        super().__init__(parent)
-        self.setProperty("class", "nodeCard")
-        self.index = index
-        self.max_speed = max(80, min(100, int(max_speed)))
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(14)
-
-        self.badge = QLabel(f"NÓ {index + 1:02d}")
-        self.badge.setStyleSheet("""
-            background: rgba(230, 0, 35, 0.18);
-            color: #ff455e;
-            border: 1px solid rgba(230, 0, 35, 0.5);
-            border-radius: 4px;
-            padding: 4px 10px;
-            font-weight: 900;
-            font-size: 11px;
-            letter-spacing: 1px;
-        """)
-        layout.addWidget(self.badge)
-
-        temp_box = QHBoxLayout()
-        temp_box.setSpacing(6)
-        t_lbl = QLabel("TEMP:")
-        t_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px;")
-        temp_box.addWidget(t_lbl)
-
-        self.temp_spin = QSpinBox()
-        self.temp_spin.setRange(30, 100)
-        self.temp_spin.setValue(temp)
-        self.temp_spin.setSuffix(" °C")
-        self.temp_spin.setFixedWidth(85)
-        self.temp_spin.valueChanged.connect(self._on_values_changed)
-        temp_box.addWidget(self.temp_spin)
-        layout.addLayout(temp_box)
-
-        fan_box = QHBoxLayout()
-        fan_box.setSpacing(8)
-        f_lbl = QLabel("FAN:")
-        f_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px;")
-        fan_box.addWidget(f_lbl)
-
-        self.fan_slider = QSlider(Qt.Orientation.Horizontal)
-        self.fan_slider.setRange(0, self.max_speed)
-        clamped_speed = min(self.max_speed, speed)
-        self.fan_slider.setValue(clamped_speed)
-        self.fan_slider.setToolTip(f"Velocidade limitada ao teto acústico configurado ({self.max_speed}%)")
-        self.fan_slider.setMinimumWidth(120)
-        self.fan_slider.valueChanged.connect(self._on_slider_changed)
-        fan_box.addWidget(self.fan_slider)
-
-        self.fan_val_lbl = QLabel(f"{clamped_speed}%")
-        self.fan_val_lbl.setFixedWidth(45)
-        self._update_val_label_color(clamped_speed)
-        fan_box.addWidget(self.fan_val_lbl)
-
-        layout.addLayout(fan_box, 1)
-
-        self.del_btn = QPushButton("✕")
-        self.del_btn.setProperty("class", "delBtn")
-        self.del_btn.setToolTip("Remover este ponto da curva")
-        self.del_btn.setFixedSize(28, 28)
-        self.del_btn.clicked.connect(lambda: self.point_deleted.emit(self))
-        layout.addWidget(self.del_btn)
-
-    def _update_val_label_color(self, speed: int):
-        if speed <= 35:
-            color = "#00c8ff"
-        elif speed <= 60:
-            color = "#ffaa00"
-        else:
-            color = "#ff2e4c"
-        self.fan_val_lbl.setStyleSheet(f"font-weight: 900; font-size: 13px; color: {color};")
-
-    def _on_slider_changed(self, val):
-        self.fan_val_lbl.setText(f"{val}%")
-        self._update_val_label_color(val)
-        self.point_changed.emit()
-
-    def _on_values_changed(self, val):
-        self.point_changed.emit()
-
-    def get_point(self) -> Tuple[int, int]:
-        return (self.temp_spin.value(), self.fan_slider.value())
-
-    def update_index(self, new_index: int):
-        self.index = new_index
-        self.badge.setText(f"NÓ {new_index + 1:02d}")
-
-    def set_max_speed(self, max_speed: int):
-        self.max_speed = max(80, min(100, int(max_speed)))
-        self.fan_slider.setRange(0, self.max_speed)
-        self.fan_slider.setToolTip(f"Velocidade limitada ao teto acústico configurado ({self.max_speed}%)")
-        if self.fan_slider.value() > self.max_speed:
-            self.fan_slider.setValue(self.max_speed)
-
-
 class FanCurvePlotWidget(QWidget):
     """
     NitroSense-styled 2D acoustic fan curve plot with configurable cap marker and live CPU/GPU markers.
     """
-    def __init__(self, parent=None):
+    points_changed = pyqtSignal(object)
+
+    def __init__(self, parent=None, editable: bool = False):
         super().__init__(parent)
         self.setMinimumHeight(235)
         self.curve_points: List[Tuple[int, int]] = []
@@ -662,6 +558,11 @@ class FanCurvePlotWidget(QWidget):
         self.current_gpu_temp: float = 0.0
         self.curve_name: str = "Silenciosa"
         self.acoustic_cap: int = 80
+        self.editable = editable
+        self._drag_index: Optional[int] = None
+        self._hover_index: Optional[int] = None
+        if editable:
+            self.setCursor(Qt.CursorShape.CrossCursor)
 
     def set_acoustic_cap(self, cap: int):
         self.acoustic_cap = max(80, min(100, int(cap)))
@@ -672,6 +573,92 @@ class FanCurvePlotWidget(QWidget):
         if name:
             self.curve_name = name
         self.update()
+
+    def _plot_bounds(self):
+        return 48.0, float(self.width() - 22), 28.0, float(self.height() - 32)
+
+    def _point_position(self, point: Tuple[int, int]):
+        left, right, top, bottom = self._plot_bounds()
+        plot_w, plot_h = right - left, bottom - top
+        temp, speed = point
+        return (left + ((temp - 30) / 70.0) * plot_w,
+                bottom - (speed / 100.0) * plot_h)
+
+    def _nearest_point(self, x: float, y: float, radius: float = 14.0) -> Optional[int]:
+        nearest, nearest_distance = None, radius * radius
+        for index, point in enumerate(self.curve_points):
+            px, py = self._point_position(point)
+            distance = (px - x) ** 2 + (py - y) ** 2
+            if distance <= nearest_distance:
+                nearest, nearest_distance = index, distance
+        return nearest
+
+    def _position_to_point(self, x: float, y: float) -> Tuple[int, int]:
+        left, right, top, bottom = self._plot_bounds()
+        temp = round(30 + (max(left, min(right, x)) - left) / max(1.0, right - left) * 70)
+        speed = round((bottom - max(top, min(bottom, y))) / max(1.0, bottom - top) * 100)
+        return max(30, min(100, temp)), max(0, min(self.acoustic_cap, speed))
+
+    def mousePressEvent(self, event):
+        if not self.editable:
+            return super().mousePressEvent(event)
+        x, y = event.position().x(), event.position().y()
+        index = self._nearest_point(x, y)
+        if event.button() == Qt.MouseButton.RightButton:
+            if index is not None and len(self.curve_points) > 2:
+                self.curve_points.pop(index)
+                self.update()
+                self.points_changed.emit(list(self.curve_points))
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_index = index
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if not self.editable:
+            return super().mouseMoveEvent(event)
+        if self._drag_index is None:
+            hovered = self._nearest_point(event.position().x(), event.position().y())
+            if hovered != self._hover_index:
+                self._hover_index = hovered
+                self.update()
+            self.setCursor(Qt.CursorShape.SizeAllCursor if hovered is not None else Qt.CursorShape.CrossCursor)
+            return
+        index = self._drag_index
+        temp, speed = self._position_to_point(event.position().x(), event.position().y())
+        if index > 0:
+            temp = max(self.curve_points[index - 1][0] + 1, temp)
+        if index + 1 < len(self.curve_points):
+            temp = min(self.curve_points[index + 1][0] - 1, temp)
+        self.curve_points[index] = (temp, speed)
+        self.update()
+        self.points_changed.emit(list(self.curve_points))
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._drag_index = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.editable or event.button() != Qt.MouseButton.LeftButton:
+            return super().mouseDoubleClickEvent(event)
+        if len(self.curve_points) >= 12:
+            event.accept()
+            return
+        left, right, top, bottom = self._plot_bounds()
+        x, y = event.position().x(), event.position().y()
+        if not (left <= x <= right and top <= y <= bottom):
+            return
+        point = self._position_to_point(x, y)
+        if all(abs(point[0] - existing[0]) >= 3 for existing in self.curve_points):
+            self.curve_points.append(point)
+            self.curve_points.sort(key=lambda p: p[0])
+            self.update()
+            self.points_changed.emit(list(self.curve_points))
+        event.accept()
 
     def set_current_temps(self, cpu_temp: float, gpu_temp: float):
         self.current_cpu_temp = cpu_temp
@@ -756,10 +743,16 @@ class FanCurvePlotWidget(QWidget):
             for i in range(len(screen_pts) - 1):
                 painter.drawLine(screen_pts[i], screen_pts[i + 1])
 
-            for pt in screen_pts:
+            for index, pt in enumerate(screen_pts):
                 painter.setBrush(QBrush(QColor("#ffffff")))
                 painter.setPen(QPen(QColor("#e60023"), 2))
-                painter.drawEllipse(pt, 5, 5)
+                radius = 8 if self.editable and index in (self._hover_index, self._drag_index) else (7 if self.editable else 5)
+                painter.drawEllipse(pt, radius, radius)
+                if self.editable and index in (self._hover_index, self._drag_index):
+                    temp, speed = self.curve_points[index]
+                    painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                    painter.setPen(QColor("#ffffff"))
+                    painter.drawText(int(pt.x()) + 10, int(pt.y()) - 8, f"{temp}°C · {speed}%")
 
         if self.current_cpu_temp > 0:
             cx = left + ((max(t_min, min(t_max, self.current_cpu_temp)) - t_min) / (t_max - t_min)) * plot_w
@@ -776,6 +769,207 @@ class FanCurvePlotWidget(QWidget):
             painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
             painter.setPen(QColor("#ffaa00"))
             painter.drawText(int(gx) + 4, top + 28, f"GPU {self.current_gpu_temp:.0f}°")
+
+
+class CustomCurveManagerDialog(QDialog):
+    """Manage multiple named custom curves using direct graph editing."""
+    def __init__(self, parent, curve_manager: FanCurveManager, active_curve: str,
+                 initial_points: List[Tuple[int, int]]):
+        super().__init__(parent)
+        self.setWindowTitle("Gerenciar Curvas Personalizadas")
+        self.resize(940, 610)
+        self.setStyleSheet(NITROSENSE_STYLE)
+        self.curve_manager = curve_manager
+        self.curves = {
+            name: [(int(point[0]), int(point[1])) for point in points]
+            for name, points in curve_manager.config.get("custom_curves", {}).items()
+        }
+        self.current_name: Optional[str] = None
+        self.selected_curve: Optional[str] = None
+        self.renamed_curves: Dict[str, str] = {}
+        self.initial_points = list(initial_points)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(12)
+        heading = QLabel("CURVAS PERSONALIZADAS")
+        heading.setStyleSheet("font-size: 16px; font-weight: 900; color: #ff2e4c;")
+        root.addWidget(heading)
+        intro = QLabel("Crie e edite várias curvas. Arraste os nós no gráfico para ajustar temperatura e velocidade.")
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #8c95a6;")
+        root.addWidget(intro)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        left_panel = QVBoxLayout()
+        self.curve_list = QListWidget()
+        self.curve_list.currentItemChanged.connect(self._on_curve_selected)
+        left_panel.addWidget(self.curve_list, 1)
+        self.new_btn = QPushButton("Nova curva")
+        self.new_btn.clicked.connect(self._create_curve)
+        left_panel.addWidget(self.new_btn)
+        self.duplicate_btn = QPushButton("Duplicar curva")
+        self.duplicate_btn.clicked.connect(self._duplicate_curve)
+        left_panel.addWidget(self.duplicate_btn)
+        self.rename_btn = QPushButton("Renomear")
+        self.rename_btn.clicked.connect(self._rename_curve)
+        left_panel.addWidget(self.rename_btn)
+        self.delete_btn = QPushButton("Excluir curva")
+        self.delete_btn.setProperty("class", "delBtn")
+        self.delete_btn.clicked.connect(self._delete_curve)
+        left_panel.addWidget(self.delete_btn)
+        body.addLayout(left_panel, 0)
+
+        right_panel = QVBoxLayout()
+        self.current_curve_lbl = QLabel("")
+        self.current_curve_lbl.setStyleSheet("font-size: 14px; font-weight: 800; color: #e0e4ec;")
+        right_panel.addWidget(self.current_curve_lbl)
+        self.plot = FanCurvePlotWidget(self, editable=True)
+        self.plot.set_acoustic_cap(curve_manager.get_acoustic_cap())
+        self.plot.setMinimumSize(660, 390)
+        self.plot.points_changed.connect(self._on_plot_points_changed)
+        right_panel.addWidget(self.plot, 1)
+        help_label = QLabel("Arrastar nó: editar · Duplo clique: adicionar nó · Clique direito no nó: excluir (mínimo 2, máximo 12)")
+        help_label.setWordWrap(True)
+        help_label.setStyleSheet("color: #8c95a6; font-size: 11px;")
+        right_panel.addWidget(help_label)
+        body.addLayout(right_panel, 1)
+        root.addLayout(body, 1)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("Cancelar")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.save_btn = QPushButton("Salvar alterações")
+        self.save_btn.setProperty("class", "primaryVivid")
+        self.save_btn.clicked.connect(self._save_and_accept)
+        buttons.addWidget(self.save_btn)
+        root.addLayout(buttons)
+
+        self._populate_curve_list(active_curve)
+
+    def _populate_curve_list(self, preferred: Optional[str] = None):
+        self.curve_list.blockSignals(True)
+        self.curve_list.clear()
+        for name in self.curves:
+            self.curve_list.addItem(name)
+        target = preferred if preferred in self.curves else next(iter(self.curves), None)
+        if target:
+            matches = self.curve_list.findItems(target, Qt.MatchFlag.MatchExactly)
+            if matches:
+                self.curve_list.setCurrentItem(matches[0])
+        self.curve_list.blockSignals(False)
+        self._load_curve(target)
+
+    def _save_current_points(self):
+        if self.current_name and self.current_name in self.curves:
+            self.curves[self.current_name] = list(self.plot.curve_points)
+
+    def _load_curve(self, name: Optional[str]):
+        self.current_name = name
+        has_curve = bool(name and name in self.curves)
+        self.current_curve_lbl.setText(name or "Nenhuma curva selecionada")
+        self.plot.set_curve_points(self.curves[name] if has_curve else [], name or "")
+        self.rename_btn.setEnabled(has_curve)
+        self.duplicate_btn.setEnabled(has_curve)
+        self.delete_btn.setEnabled(has_curve)
+        self.save_btn.setEnabled(True)
+
+    def _on_curve_selected(self, current, previous):
+        self._save_current_points()
+        self._load_curve(current.text() if current else None)
+
+    def _on_plot_points_changed(self, points):
+        if self.current_name:
+            self.curves[self.current_name] = [(int(temp), int(speed)) for temp, speed in points]
+
+    def _ask_name(self, title: str, prompt: str, initial: str = "") -> Optional[str]:
+        language = getattr(self.parent(), "ui_language", "pt")
+        name, accepted = QInputDialog.getText(
+            self, translate(title, language), translate(prompt, language), text=initial
+        )
+        if not accepted:
+            return None
+        name = name.strip()
+        if not name:
+            return None
+        if name in BUILTIN_CURVE_NAMES:
+            QMessageBox.warning(
+                self, translate("Nome reservado", language),
+                translate("Esse nome pertence a uma curva predefinida.", language),
+            )
+            return None
+        return name
+
+    def _create_curve(self):
+        name = self._ask_name("Nova curva", "Nome da curva:")
+        if not name:
+            return
+        if name in self.curves:
+            language = getattr(self.parent(), "ui_language", "pt")
+            QMessageBox.warning(self, translate("Nome já utilizado", language),
+                                translate("Já existe uma curva com esse nome.", language))
+            return
+        self._save_current_points()
+        seed = list(self.plot.curve_points) or list(self.initial_points)
+        self.curves[name] = seed
+        self._populate_curve_list(name)
+
+    def _duplicate_curve(self):
+        if not self.current_name:
+            return
+        self._save_current_points()
+        name = self._ask_name("Duplicar curva", "Nome da nova curva:", f"{self.current_name} (Cópia)")
+        if not name:
+            return
+        if name in self.curves:
+            language = getattr(self.parent(), "ui_language", "pt")
+            QMessageBox.warning(self, translate("Nome já utilizado", language),
+                                translate("Já existe uma curva com esse nome.", language))
+            return
+        self.curves[name] = list(self.curves[self.current_name])
+        self._populate_curve_list(name)
+
+    def _rename_curve(self):
+        if not self.current_name:
+            return
+        old_name = self.current_name
+        name = self._ask_name("Renomear curva", "Novo nome:", old_name)
+        if not name or name == old_name:
+            return
+        if name in self.curves:
+            language = getattr(self.parent(), "ui_language", "pt")
+            QMessageBox.warning(self, translate("Nome já utilizado", language),
+                                translate("Já existe uma curva com esse nome.", language))
+            return
+        self._save_current_points()
+        self.curves[name] = self.curves.pop(old_name)
+        self.renamed_curves[old_name] = name
+        self._populate_curve_list(name)
+
+    def _delete_curve(self):
+        if not self.current_name:
+            return
+        name = self.current_name
+        language = getattr(self.parent(), "ui_language", "pt")
+        answer = QMessageBox.question(
+            self, translate("Excluir curva", language),
+            translate(f"Deseja excluir a curva '{name}'?", language),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.curves.pop(name, None)
+        next_name = next(iter(self.curves), None)
+        self._populate_curve_list(next_name)
+
+    def _save_and_accept(self):
+        self._save_current_points()
+        self.selected_curve = self.current_name if self.current_name in self.curves else None
+        self.curve_manager.replace_custom_curves(self.curves)
+        self.accept()
 
 
 class TemperatureHistoryWidget(QWidget):
@@ -1156,7 +1350,6 @@ class MainWindow(QMainWindow):
         self.watcher.set_fan_config(self.curve_manager.config)
         self.watcher.start()
 
-        self.node_cards: List[PointNodeCard] = []
         self.mode_buttons: Dict[str, QPushButton] = {}
         self.tray_mode_actions: Dict[str, QAction] = {}
         self.tray_preset_actions: Dict[str, QAction] = {}
@@ -1588,9 +1781,13 @@ class MainWindow(QMainWindow):
         self.preset_combo = QComboBox()
         self.preset_combo.setProperty("damx_i18n_skip_combo_items", True)
         presets = list(self.curve_manager.config.get("presets", {}).keys())
-        self.preset_combo.addItems(presets)
+        for source_name in presets:
+            self.preset_combo.addItem(translate(source_name, self.ui_language))
+            self.preset_combo.setItemData(
+                self.preset_combo.count() - 1, source_name, self._PRESET_SOURCE_ROLE
+            )
         current_preset = self.curve_manager.config.get("selected_preset_cpu", "Silenciosa")
-        p_idx = self.preset_combo.findText(current_preset)
+        p_idx = self.preset_combo.findData(current_preset, self._PRESET_SOURCE_ROLE)
         if p_idx >= 0:
             self.preset_combo.setCurrentIndex(p_idx)
         self.preset_combo.currentTextChanged.connect(self._on_curve_preset_changed)
@@ -1641,41 +1838,14 @@ class MainWindow(QMainWindow):
 
         self._update_preset_info_text(current_preset)
 
-        # Node Cards Deck
-        cap_val = self.curve_manager.get_acoustic_cap()
-        self.nodes_group = QGroupBox(f"NÓS DE CONTROLE DA CURVA ATIVA (MÁX. {cap_val}%)")
-        ng_layout = QVBoxLayout(self.nodes_group)
-        ng_layout.setSpacing(8)
-
-        self.nodes_scroll = QScrollArea()
-        self.nodes_scroll.setWidgetResizable(True)
-        self.nodes_scroll.setMaximumHeight(165)
-
-        self.nodes_container = QWidget()
-        self.nodes_layout = QVBoxLayout(self.nodes_container)
-        self.nodes_layout.setContentsMargins(0, 0, 8, 0)
-        self.nodes_layout.setSpacing(6)
-
-        self.nodes_scroll.setWidget(self.nodes_container)
-        ng_layout.addWidget(self.nodes_scroll)
-
-        nd_btn_row = QHBoxLayout()
-        self.add_pt_btn = QPushButton("+ ADICIONAR PONTO")
-        self.add_pt_btn.setProperty("class", "cyanVivid")
-        self.add_pt_btn.clicked.connect(self._on_add_curve_point)
-        nd_btn_row.addWidget(self.add_pt_btn)
-
-        nd_btn_row.addStretch()
-
-        self.save_curve_btn = QPushButton("SALVAR EM 'PERSONALIZADO'")
-        self.save_curve_btn.setProperty("class", "primaryVivid")
-        self.save_curve_btn.clicked.connect(self._on_save_custom_curve)
-        nd_btn_row.addWidget(self.save_curve_btn)
-
-        ng_layout.addLayout(nd_btn_row)
-        layout.addWidget(self.nodes_group)
-
-        self._render_node_cards(initial_curve.points)
+        manage_row = QHBoxLayout()
+        manage_row.addStretch()
+        self.manage_custom_curves_btn = QPushButton("Gerenciar curvas personalizadas...")
+        self.manage_custom_curves_btn.setProperty("class", "primaryVivid")
+        self.manage_custom_curves_btn.clicked.connect(self._open_custom_curve_manager)
+        manage_row.addWidget(self.manage_custom_curves_btn)
+        layout.addLayout(manage_row)
+        layout.addStretch(1)
 
     # --- PAGE 2: PERFIS POR APP ---
 
@@ -1694,7 +1864,14 @@ class MainWindow(QMainWindow):
         self.matched_app_label = QLabel("Nenhum app monitorado em execução")
         self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
         header_row.addWidget(self.matched_app_label)
+        self.conflict_check_btn = QPushButton("Diagnosticar conflitos")
+        self.conflict_check_btn.clicked.connect(self._show_rule_conflicts)
+        header_row.addWidget(self.conflict_check_btn)
         layout.addLayout(header_row)
+
+        self.conflict_status_lbl = QLabel("")
+        self.conflict_status_lbl.setWordWrap(True)
+        layout.addWidget(self.conflict_status_lbl)
 
         self.app_table = QTableWidget()
         self.app_table.setAlternatingRowColors(True)
@@ -2434,65 +2611,72 @@ class MainWindow(QMainWindow):
             self.audio_status_lbl.setText(f"Falha ao aplicar '{preset}': {exc}")
             return False
 
-    # --- Curve Node Cards Management ---
+    # --- Custom Curve Management ---
 
-    def _render_node_cards(self, points: List[Tuple[int, int]]):
-        for card in self.node_cards:
-            self.nodes_layout.removeWidget(card)
-            card.deleteLater()
-        self.node_cards.clear()
+    def _open_custom_curve_manager(self):
+        active_name = self._curve_preset_name()
+        current_curve = self.curve_manager.get_curve(active_name)
+        old_custom_names = set(self.curve_manager.get_custom_curve_names())
+        dialog = CustomCurveManagerDialog(
+            self, self.curve_manager, active_name, current_curve.points
+        )
+        translate_widget_tree(dialog, self.ui_language)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            removed_curves = old_custom_names - set(self.curve_manager.get_custom_curve_names())
+            if removed_curves or dialog.renamed_curves:
+                for rule in self.rule_manager.config.get("apps", []):
+                    curve_name = rule.get("fan_curve")
+                    if curve_name in dialog.renamed_curves:
+                        target_name = curve_name
+                        visited = set()
+                        while target_name in dialog.renamed_curves and target_name not in visited:
+                            visited.add(target_name)
+                            target_name = dialog.renamed_curves[target_name]
+                        rule["fan_curve"] = (
+                            target_name if target_name in self.curve_manager.config.get("presets", {})
+                            else "Padrão do Sistema"
+                        )
+                    elif curve_name in removed_curves:
+                        rule["fan_curve"] = "Padrão do Sistema"
+                self.rule_manager.save_config()
+                active_rule = self.watcher.active_rule
+                if active_rule:
+                    active_curve = active_rule.get("fan_curve", "Padrão do Sistema")
+                    self.curve_worker.set_app_curve_override(
+                        active_curve if active_curve in self.curve_manager.config.get("presets", {}) else None
+                    )
+                self._load_app_table()
+            selected = dialog.selected_curve
+            if not selected or selected not in self.curve_manager.config.get("presets", {}):
+                selected = active_name if active_name in self.curve_manager.config.get("presets", {}) else DEFAULT_CURVE_NAME
+            self._refresh_curve_preset_combo(selected)
 
-        cap_val = self.curve_manager.get_acoustic_cap()
-        for idx, (temp, speed) in enumerate(points):
-            card = PointNodeCard(idx, temp, speed, max_speed=cap_val, parent=self.nodes_container)
-            card.point_changed.connect(self._on_node_cards_modified)
-            card.point_deleted.connect(self._on_node_card_deleted)
-            self.nodes_layout.addWidget(card)
-            self.node_cards.append(card)
-
-    def _on_node_cards_modified(self):
-        pts = sorted([card.get_point() for card in self.node_cards], key=lambda p: p[0])
-        self.curve_plot.set_curve_points(pts)
-
-    def _on_node_card_deleted(self, target_card: PointNodeCard):
-        if len(self.node_cards) <= 2:
-            self._message("warning",  "Aviso", "A curva deve ter pelo menos 2 pontos de temperatura para controle térmico.")
-            return
-
-        self.nodes_layout.removeWidget(target_card)
-        self.node_cards.remove(target_card)
-        target_card.deleteLater()
-
-        for idx, card in enumerate(self.node_cards):
-            card.update_index(idx)
-        self._on_node_cards_modified()
-
-    def _on_add_curve_point(self):
-        curr_pts = [card.get_point() for card in self.node_cards]
-        cap_val = self.curve_manager.get_acoustic_cap()
-        new_t = 60 if not curr_pts else min(95, curr_pts[-1][0] + 5)
-        new_s = 60 if not curr_pts else min(cap_val, curr_pts[-1][1] + 10)
-        curr_pts.append((new_t, new_s))
-        curr_pts = sorted(curr_pts, key=lambda p: p[0])
-
-        self.curve_plot.set_curve_points(curr_pts)
-        self._render_node_cards(curr_pts)
-
-    def _on_save_custom_curve(self):
-        pts = sorted([card.get_point() for card in self.node_cards], key=lambda p: p[0])
-        self.curve_manager.set_curve_points("Personalizado", pts)
-        self._set_curve_preset_name("Personalizado")
-        self._message("information",  "Curva Salva", "Os pontos da curva foram salvos com sucesso no perfil 'Personalizado'!")
+    def _refresh_curve_preset_combo(self, selected_name: str):
+        presets = self.curve_manager.config.get("presets", {})
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        for source_name in presets:
+            self.preset_combo.addItem(translate(source_name, self.ui_language))
+            self.preset_combo.setItemData(
+                self.preset_combo.count() - 1, source_name, self._PRESET_SOURCE_ROLE
+            )
+        index = self.preset_combo.findData(selected_name, self._PRESET_SOURCE_ROLE)
+        if index < 0:
+            index = self.preset_combo.findData(DEFAULT_CURVE_NAME, self._PRESET_SOURCE_ROLE)
+        self.preset_combo.setCurrentIndex(max(0, index))
+        self.preset_combo.blockSignals(False)
+        self._on_curve_preset_changed(self.preset_combo.currentText())
 
     def _on_curve_preset_changed(self, displayed_name: str):
-        preset_name = PRESET_EN_TO_PT.get(displayed_name, displayed_name)
+        index = self.preset_combo.currentIndex()
+        source_name = self.preset_combo.itemData(index, self._PRESET_SOURCE_ROLE) if index >= 0 else None
+        preset_name = str(source_name or PRESET_EN_TO_PT.get(displayed_name, displayed_name))
         self.curve_manager.config["selected_preset_cpu"] = preset_name
         self.curve_manager.config["selected_preset_gpu"] = preset_name
         self.curve_manager.save_config()
 
         curve = self.curve_manager.get_curve(preset_name)
         self.curve_plot.set_curve_points(curve.points, preset_name)
-        self._render_node_cards(curve.points)
         self._update_preset_info_text(preset_name)
 
     # --- Handlers ---
@@ -2506,7 +2690,6 @@ class MainWindow(QMainWindow):
             self.preset_combo.blockSignals(False)
             curve = self.curve_manager.get_curve(synced)
             self.curve_plot.set_curve_points(curve.points, synced)
-            self._render_node_cards(curve.points)
             self._update_preset_info_text(synced)
 
     def _on_header_mode_clicked(self, profile: str):
@@ -2562,18 +2745,11 @@ class MainWindow(QMainWindow):
             self.acoustic_cap_spin.blockSignals(False)
 
         self.home_cap_lbl.setText(f"Teto Acústico: Máximo {cap}% RPM")
-        self.nodes_group.setTitle(f"NÓS DE CONTROLE DA CURVA ATIVA (MÁX. {cap}%)")
         self.curve_plot.set_acoustic_cap(cap)
 
         active_preset = self._curve_preset_name()
-        if active_preset == "Personalizado":
-            for card in self.node_cards:
-                card.set_max_speed(cap)
-            self._on_node_cards_modified()
-        else:
-            curve = self.curve_manager.get_curve(active_preset)
-            self.curve_plot.set_curve_points(curve.points, active_preset)
-            self._render_node_cards(curve.points)
+        curve = self.curve_manager.get_curve(active_preset)
+        self.curve_plot.set_curve_points(curve.points, active_preset)
 
         self._update_preset_info_text(active_preset)
 
@@ -2773,6 +2949,40 @@ class MainWindow(QMainWindow):
             self.app_table.setItem(row, 3, QTableWidgetItem(app.get("profile", "").upper()))
             self.app_table.setItem(row, 4, QTableWidgetItem(app.get("fan_curve", "Padrão do Sistema")))
             self.app_table.setItem(row, 5, QTableWidgetItem(app.get("audio_preset") or "Padrão"))
+        self._refresh_rule_conflicts()
+
+    def _refresh_rule_conflicts(self):
+        conflicts = self.rule_manager.find_conflicts()
+        if not conflicts:
+            self.conflict_status_lbl.setText("✓ Nenhum conflito de regras habilitadas detectado.")
+            self.conflict_status_lbl.setStyleSheet("color: #00e676; font-weight: 700;")
+            return
+        first = conflicts[0]
+        self.conflict_status_lbl.setText(
+            f"⚠ {len(conflicts)} possível(is) conflito(s). Exemplo: '{first['first'].get('name')}' e "
+            f"'{first['second'].get('name')}' têm padrões sobrepostos. Verifique qual regra será aplicada."
+        )
+        self.conflict_status_lbl.setStyleSheet("color: #ffb300; font-weight: 700;")
+
+    def _show_rule_conflicts(self):
+        conflicts = self.rule_manager.find_conflicts()
+        if not conflicts:
+            self._message("information", "Diagnóstico de Regras", "Nenhum conflito de regras habilitadas foi identificado.")
+            return
+        details = []
+        for index, conflict in enumerate(conflicts, 1):
+            first, second, winner = conflict["first"], conflict["second"], conflict["winner"]
+            details.append(
+                f"{index}. {first.get('name')} [{first.get('pattern')}] ↔ "
+                f"{second.get('name')} [{second.get('pattern')}]\n"
+                f"   {conflict['reason']}. Será aplicada: {winner.get('name')} "
+                f"(o DAMX prioriza o padrão mais longo; empates seguem a ordem da tabela)."
+            )
+        self._message(
+            "warning", "Conflitos entre Regras",
+            "As regras abaixo podem corresponder ao mesmo processo e configuram ações diferentes:\n\n"
+            + "\n\n".join(details),
+        )
 
     def _toggle_rule_enabled(self, rule_id, enabled):
         for app in self.rule_manager.config.get("apps", []):
@@ -2780,6 +2990,7 @@ class MainWindow(QMainWindow):
                 app["enabled"] = enabled
                 self.rule_manager.save_config()
                 break
+        self._refresh_rule_conflicts()
 
     def _toggle_watcher_enabled(self, enabled):
         self.rule_manager.config["enabled"] = enabled

@@ -21,6 +21,7 @@ except ImportError:
 logger = logging.getLogger("DAMX-FanCurve")
 
 DEFAULT_CURVE_NAME = "Silenciosa"
+BUILTIN_CURVE_NAMES = ("Eco", "Silenciosa", "Normal", "Desempenho", "Turbo")
 MIN_ACOUSTIC_CAP = 80
 MAX_ACOUSTIC_CAP = 100
 DEFAULT_ACOUSTIC_CAP = 80
@@ -169,7 +170,9 @@ class FanCurveManager:
                     [82, 70],
                     [88, 76],
                     [92, 80]
-                ],
+                ]
+            },
+            "custom_curves": {
                 "Personalizado": [
                     [40, 30],
                     [55, 50],
@@ -210,6 +213,28 @@ class FanCurveManager:
                         elif val in legacy_modes or not val:
                             data[key] = DEFAULT_CURVE_NAME
 
+                    saved_presets = data.get("presets", {})
+                    custom_curves = data.get("custom_curves", {})
+                    if not isinstance(custom_curves, dict):
+                        custom_curves = {}
+                    custom_curves = {
+                        name: points for name, points in custom_curves.items()
+                        if name not in BUILTIN_CURVE_NAMES and name not in legacy_modes
+                    }
+                    for name, points in saved_presets.items():
+                        if name not in BUILTIN_CURVE_NAMES and name not in legacy_modes:
+                            custom_curves.setdefault(name, points)
+                    if "custom_curves" not in data and not custom_curves:
+                        custom_curves = dict(defaults["custom_curves"])
+
+                    ordered_presets = {
+                        name: saved_presets.get(name, defaults["presets"][name])
+                        for name in BUILTIN_CURVE_NAMES
+                    }
+                    ordered_presets.update(custom_curves)
+                    data["presets"] = ordered_presets
+                    data["custom_curves"] = custom_curves
+
                     for k, v in defaults.items():
                         if k not in data:
                             data[k] = v
@@ -217,14 +242,9 @@ class FanCurveManager:
                         MIN_ACOUSTIC_CAP,
                         min(MAX_ACOUSTIC_CAP, int(data.get("acoustic_cap", DEFAULT_ACOUSTIC_CAP)))
                     )
-                    # Always sync built-in presets to default values; preserve "Personalizado" if user edited it
-                    custom_pts = data.get("presets", {}).get(
-                        "Personalizado", defaults["presets"]["Personalizado"]
-                    )
-                    ordered_presets = {}
-                    for p_name, p_pts in defaults["presets"].items():
-                        ordered_presets[p_name] = custom_pts if p_name == "Personalizado" else p_pts
-                    data["presets"] = ordered_presets
+                    for key in ("selected_preset_cpu", "selected_preset_gpu"):
+                        if data[key] not in data["presets"]:
+                            data[key] = DEFAULT_CURVE_NAME
 
                     self.save_config(data)
                     return data
@@ -232,6 +252,7 @@ class FanCurveManager:
                 logger.error(f"Error loading {self.config_path}: {e}")
 
         cfg = self.get_default_presets()
+        cfg["presets"].update(cfg.get("custom_curves", {}))
         self.save_config(cfg)
         return cfg
 
@@ -264,7 +285,7 @@ class FanCurveManager:
         if not pts:
             pts = self.get_default_presets()["presets"][DEFAULT_CURVE_NAME]
 
-        if preset_name != "Personalizado" and cap != MIN_ACOUSTIC_CAP and pts:
+        if preset_name not in self.config.get("custom_curves", {}) and cap != MIN_ACOUSTIC_CAP and pts:
             pts = self._adapt_points_to_cap(pts, cap)
 
         return FanCurve(preset_name, pts, max_cap=cap)
@@ -291,6 +312,8 @@ class FanCurveManager:
         """Align active fan curve preset with an Acer platform profile if sync_with_acer_mode is enabled."""
         if not self.config.get("sync_with_acer_mode", True):
             return None
+        if self.config.get("selected_preset_cpu") in self.config.get("custom_curves", {}):
+            return None
         target_preset = PROFILE_CURVE_MAP.get(profile.strip().lower())
         if target_preset and target_preset in self.config.get("presets", {}):
             changed = (
@@ -306,10 +329,40 @@ class FanCurveManager:
         return None
 
     def set_curve_points(self, preset_name: str, points: List[Tuple[int, int]]):
-        if "presets" not in self.config:
-            self.config["presets"] = {}
-        pts = sorted(points, key=lambda p: p[0])
-        self.config["presets"][preset_name] = pts
+        if preset_name in BUILTIN_CURVE_NAMES:
+            return
+        pts = self._normalize_curve_points(points)
+        self.config.setdefault("custom_curves", {})[preset_name] = pts
+        self.config.setdefault("presets", {})[preset_name] = pts
+        self.save_config()
+
+    @staticmethod
+    def _normalize_curve_points(points: List[Tuple[int, int]]) -> List[List[int]]:
+        normalized = sorted(
+            [(max(30, min(100, int(temp))), max(0, min(100, int(speed)))) for temp, speed in points],
+            key=lambda point: point[0],
+        )
+        return [[temp, speed] for temp, speed in normalized]
+
+    def get_custom_curve_names(self) -> List[str]:
+        return list(self.config.get("custom_curves", {}).keys())
+
+    def replace_custom_curves(self, curves: Dict[str, List[Tuple[int, int]]]) -> None:
+        normalized = {
+            str(name).strip(): self._normalize_curve_points(points)
+            for name, points in curves.items()
+            if str(name).strip() and str(name).strip() not in BUILTIN_CURVE_NAMES
+        }
+        selected_cpu = self.config.get("selected_preset_cpu", DEFAULT_CURVE_NAME)
+        selected_gpu = self.config.get("selected_preset_gpu", DEFAULT_CURVE_NAME)
+        presets = {name: self.config["presets"][name] for name in BUILTIN_CURVE_NAMES}
+        presets.update(normalized)
+        self.config["custom_curves"] = normalized
+        self.config["presets"] = presets
+        if selected_cpu not in presets:
+            self.config["selected_preset_cpu"] = DEFAULT_CURVE_NAME
+        if selected_gpu not in presets:
+            self.config["selected_preset_gpu"] = DEFAULT_CURVE_NAME
         self.save_config()
 
 
@@ -388,8 +441,9 @@ class FanCurveWorker:
         }
         prof = (platform_profile or "").strip().lower()
 
+        is_custom_curve = preset_name not in BUILTIN_CURVE_NAMES
         if preset_name in gamer_presets or (
-            preset_name == "Personalizado" and prof in ("performance", "turbo", "balanced-performance")
+            is_custom_curve and prof in ("performance", "turbo", "balanced-performance")
         ):
             return {
                 "mode": "gamer",
@@ -403,7 +457,7 @@ class FanCurveWorker:
             }
 
         if preset_name in silent_presets or (
-            preset_name == "Personalizado" and prof in ("quiet", "low-power", "balanced")
+            is_custom_curve and prof in ("quiet", "low-power", "balanced")
         ):
             return {
                 "mode": "silent",

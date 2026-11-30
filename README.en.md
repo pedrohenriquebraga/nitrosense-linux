@@ -25,7 +25,9 @@ The curve names shown in the application are:
 | **Turbo** | Prioritizes cooling with higher fan speeds, including at lower temperatures. |
 | **Custom** | Lets you define your own temperature and fan speed points. |
 
-Preset values may change between releases; the **Custom** curve is user-editable. Percentages are commands sent to the hardware. Actual fan speed depends on the laptop, firmware, and embedded controller (EC), so a curve does not guarantee a specific noise level or temperature.
+Preset values may change between releases; custom curves are user-editable. Percentages are commands sent to the hardware. Actual fan speed depends on the laptop, firmware, and embedded controller (EC), so a curve does not guarantee a specific noise level or temperature.
+
+The curve page lets you create, duplicate, rename, and delete multiple custom curves. In the editor dialog, drag graph points to adjust them, double-click the graph to add a point, and right-click a point to remove it. Each curve must retain at least two points.
 
 ### Fan control and monitoring
 
@@ -38,6 +40,7 @@ Preset values may change between releases; the **Custom** curve is user-editable
 
 - Monitor user-configured processes and associate each one with a thermal profile, fan curve, and EasyEffects audio preset.
 - The per-app page lists games found in local Steam, Heroic, and Lutris metadata. When creating a rule, select a game from the list; DAMX suggests a process name that you can edit before saving.
+- Check enabled rules for overlapping patterns with different actions. The report shows which rule wins: the longest pattern takes priority, and ties follow the table order.
 - Restore the configured default profile when a monitored application exits.
 - Optionally switch profiles when AC power is connected or disconnected, or when the battery reaches a configured threshold.
 - Optional CPU management can adjust Turbo Boost, EPP, and the performance limit. It is disabled by default.
