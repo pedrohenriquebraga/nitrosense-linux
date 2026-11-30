@@ -11,13 +11,40 @@ PlasmoidItem {
 
     property string activeProfile: "balanced"
     property string activeCurve: "Normal"
+    property string uiLanguage: "pt"
     property string cpuTemp: "--"
     property string gpuTemp: "--"
     property string cpuRpm: "0"
     property string gpuRpm: "0"
     property bool switching: false
 
+    function tr(portuguese, english) {
+        return uiLanguage === "en" ? english : portuguese;
+    }
+
+    function curveLabel(curve) {
+        if (uiLanguage !== "en") return curve;
+        switch (curve) {
+            case "Silenciosa": return "Quiet";
+            case "Normal": return "Balanced";
+            case "Desempenho": return "Performance";
+            case "Personalizado": return "Custom";
+            default: return curve;
+        }
+    }
+
     function shortMode(prof) {
+        if (uiLanguage === "en") {
+            switch (prof) {
+                case "low-power": return "ECO";
+                case "quiet": return "QUI";
+                case "balanced": return "BAL";
+                case "balanced-performance": return "PER";
+                case "performance":
+                case "turbo": return "TUR";
+                default: return prof.toUpperCase().slice(0, 3);
+            }
+        }
         switch (prof) {
             case "low-power": return "ECO";
             case "quiet": return "SIL";
@@ -43,7 +70,7 @@ PlasmoidItem {
 
     function refreshStatus() {
         if (switching) return;
-        statusSource.connectSource("python3 -c \"import json,os; p=os.path.expanduser('~/.config/damx/live_status.json'); print(open(p).read()) if os.path.exists(p) else print('{}')\"");
+        statusSource.connectSource("python3 -c \"import json,os; p=os.path.expanduser('~/.config/damx/live_status.json'); l=os.path.expanduser('~/.config/damx/ui.json'); d=json.load(open(p)) if os.path.exists(p) else {}; c=json.load(open(l)) if os.path.exists(l) else {}; d['language']=c.get('language','pt'); print(json.dumps(d))\"");
     }
 
     function setMode(prof) {
@@ -66,6 +93,7 @@ PlasmoidItem {
             if (!stdout || root.switching) return;
             try {
                 var obj = JSON.parse(stdout);
+                if (obj.language === "en" || obj.language === "pt") root.uiLanguage = obj.language;
                 if (obj.profile) root.activeProfile = obj.profile;
                 if (obj.curve) root.activeCurve = obj.curve;
                 if (obj.cpu_temp !== undefined) root.cpuTemp = Math.round(obj.cpu_temp).toString();
@@ -145,7 +173,7 @@ PlasmoidItem {
                     Layout.fillWidth: true
                 }
                 PlasmaComponents.Label {
-                    text: root.activeCurve
+                    text: root.curveLabel(root.activeCurve)
                     font.pointSize: 8
                     opacity: 0.75
                 }
@@ -177,14 +205,14 @@ PlasmoidItem {
 
             Repeater {
                 model: [
-                    { id: "low-power", label: "Eco (Economia)" },
-                    { id: "quiet", label: "Silenciosa (Quiet)" },
-                    { id: "balanced", label: "Normal (Balanced)" },
-                    { id: "balanced-performance", label: "Desempenho (Gamer)" }
+                    { id: "low-power", pt: "Eco (Economia)", en: "Eco (Power Saving)" },
+                    { id: "quiet", pt: "Silenciosa (Quiet)", en: "Quiet" },
+                    { id: "balanced", pt: "Normal (Equilibrado)", en: "Balanced" },
+                    { id: "balanced-performance", pt: "Desempenho (Gamer)", en: "Performance (Gaming)" }
                 ]
                 delegate: PlasmaComponents.Button {
                     Layout.fillWidth: true
-                    text: (root.activeProfile === modelData.id ? "●  " : "") + modelData.label
+                    text: (root.activeProfile === modelData.id ? "●  " : "") + root.tr(modelData.pt, modelData.en)
                     highlighted: root.activeProfile === modelData.id
                     onClicked: root.setMode(modelData.id)
                 }
@@ -196,7 +224,7 @@ PlasmoidItem {
 
             PlasmaComponents.Button {
                 Layout.fillWidth: true
-                text: "Abrir Painel Completo"
+                text: root.tr("Abrir Painel Completo", "Open Full Dashboard")
                 icon.name: "configure"
                 onClicked: {
                     root.expanded = false;

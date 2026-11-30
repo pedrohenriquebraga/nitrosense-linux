@@ -419,7 +419,7 @@ LAUNCHER
 install_application_files() {
     info "Instalando módulos próprios em ${APP_DIR}"
     mkdir -p "$APP_DIR"
-    local files=(damx_gui.py damx_cli.py damx_core.py damx_fancurve.py damx_autoprofile.py
+    local files=(damx_gui.py damx_cli.py damx_core.py damx_fancurve.py damx_autoprofile.py damx_i18n.py
                  damx_setup_nopasswd.py fan_curves.json app_rules.json 99-damx-acerdev.rules)
     for file in "${files[@]}"; do
         [ -f "${SCRIPT_DIR}/${file}" ] || { err "Arquivo necessário ausente: ${file}"; return 1; }

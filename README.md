@@ -1,5 +1,7 @@
 # Nitrosense Linux
 
+**Languages / Idiomas:** [English](README.en.md) · Português (Brasil)
+
 Gerenciador para notebooks Acer Nitro e Predator com Linux. Reúne controle de ventoinhas, curvas térmicas, perfis de energia por aplicativo e monitoramento de temperaturas em uma interface gráfica e em uma CLI.
 
 O projeto foi inspirado no [DAMX — Div Acer Manager Max](https://github.com/PXDiv/Div-Acer-Manager-Max), de PXDiv. O Profile Manager é distribuído como projeto independente e inclui o driver Linuwu-Sense usado para acessar os controles de hardware compatíveis.
@@ -96,6 +98,8 @@ Abra a interface gráfica pelo menu de aplicativos ou execute:
 damx-manager
 ```
 
+Para mudar o idioma da interface gráfica, da CLI e do widget KDE, abra **Sistema → Idioma da interface** e selecione **English** ou **Português (Brasil)**. A escolha é salva em `~/.config/damx/ui.json`; o widget atualiza o idioma ao buscar o status do aplicativo.
+
 Exemplos da CLI:
 
 ```bash
@@ -115,7 +119,7 @@ Para executar o monitor de processos e curvas no terminal:
 damx-profile daemon
 ```
 
-Os dados e configurações do usuário ficam em `~/.config/damx/`.
+As demais configurações do usuário ficam em `~/.config/damx/`.
 
 ## Sistema testado
 

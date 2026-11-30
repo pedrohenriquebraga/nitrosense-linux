@@ -10,6 +10,7 @@ import math
 import time
 import json
 import socket
+import logging
 from typing import Optional, Dict, Any, List, Tuple
 
 # Fast-path IPC for --set-mode before importing PyQt6 (instant <20ms switch from widget/taskbar)
@@ -52,11 +53,26 @@ try:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
     from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
+    from damx_i18n import (
+        PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
+        translate, translate_widget_tree,
+    )
 except ImportError:
     from .damx_core import DAMXHardwareController
     from .damx_autoprofile import AppRuleManager, AppProfileWatcher
     from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker
+    from .damx_i18n import (
+        PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
+        translate, translate_widget_tree,
+    )
 
+logger = logging.getLogger("DAMX-GUI")
+
+
+def _ui_language() -> str:
+    app = QApplication.instance()
+    language = app.property("damx_language") if app is not None else "pt"
+    return language if language in ("pt", "en") else "pt"
 
 NITROSENSE_STYLE = """
 QMainWindow, QDialog {
@@ -507,7 +523,7 @@ class NitroRadialGauge(QWidget):
 
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         painter.setPen(QPen(QColor("#8c95a6")))
-        painter.drawText(QRectF(cx - 50, cy + 12, 100, 16), Qt.AlignmentFlag.AlignCenter, "TEMPERATURA")
+        painter.drawText(QRectF(cx - 50, cy + 12, 100, 16), Qt.AlignmentFlag.AlignCenter, translate("TEMPERATURA", _ui_language()))
 
         # Bottom RPM & Fan % bar with comfortable bottom padding
         rpm_y = max(cy + size * 0.25 + 14, h - 54)
@@ -518,7 +534,7 @@ class NitroRadialGauge(QWidget):
 
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         painter.setPen(QPen(QColor(self.accent_color)))
-        painter.drawText(QRectF(0, rpm_y + 22, w, 16), Qt.AlignmentFlag.AlignCenter, f"VENTOINHA{pct_txt}")
+        painter.drawText(QRectF(0, rpm_y + 22, w, 16), Qt.AlignmentFlag.AlignCenter, f"{translate('VENTOINHA', _ui_language())}{pct_txt}")
 
 
 class PointNodeCard(QFrame):
@@ -673,7 +689,7 @@ class FanCurvePlotWidget(QWidget):
 
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         painter.setPen(QPen(QColor("#e0e4ec")))
-        painter.drawText(left, top - 8, f"CURVA ACÚSTICA: {self.curve_name.upper()}")
+        painter.drawText(left, top - 8, translate(f"CURVA ACÚSTICA: {self.curve_name.upper()}", _ui_language()))
 
         painter.setFont(QFont("Segoe UI", 8))
         pen_grid = QPen(QColor("#202430"), 1, Qt.PenStyle.DashLine)
@@ -693,7 +709,7 @@ class FanCurvePlotWidget(QWidget):
         painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
         painter.setPen(QPen(QColor("#ff455e")))
         cap_label_y = y_cap + 11 if self.acoustic_cap >= 97 else y_cap - 3
-        painter.drawText(left + plot_w - 104, cap_label_y, f"TETO ACÚSTICO {self.acoustic_cap}%")
+        painter.drawText(left + plot_w - 104, cap_label_y, translate(f"TETO ACÚSTICO {self.acoustic_cap}%", _ui_language()))
 
         t_min, t_max = 30, 100
         painter.setFont(QFont("Segoe UI", 8))
@@ -817,14 +833,14 @@ class TemperatureHistoryWidget(QWidget):
         painter.setPen(pen_text)
         painter.drawText(left, h - 10, "-90s")
         painter.drawText(left + int(plot_w * 0.5) - 10, h - 10, "-45s")
-        painter.drawText(left + plot_w - 30, h - 10, "Agora")
+        painter.drawText(left + plot_w - 30, h - 10, translate("Agora", _ui_language()))
 
         painter.setPen(QPen(QColor("#2c3140"), 1))
         painter.drawRect(left, top, plot_w, plot_h)
 
         painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         painter.setPen(QPen(QColor("#e0e4ec")))
-        painter.drawText(left, top - 8, "MONITORAMENTO TÉRMICO EM TEMPO REAL")
+        painter.drawText(left, top - 8, translate("MONITORAMENTO TÉRMICO EM TEMPO REAL", _ui_language()))
 
         def draw_line(history: List[float], color: str, label: str, label_x: int):
             n = len(history)
@@ -928,6 +944,7 @@ class AddAppDialog(QDialog):
         form.addRow("Modo NitroSense:", self.profile_combo)
 
         self.curve_combo = QComboBox()
+        self.curve_combo.setProperty("damx_i18n_skip_combo_items", True)
         self.curve_combo.addItems(self.available_curves)
         form.addRow("Curva Térmica Acústica:", self.curve_combo)
 
@@ -1002,22 +1019,28 @@ class AddAppDialog(QDialog):
 
         select_btn.clicked.connect(on_select)
         d_layout.addWidget(select_btn)
+        if self.parent() is not None and hasattr(self.parent(), "ui_language"):
+            translate_widget_tree(diag, self.parent().ui_language)
         diag.exec()
 
     def _save(self):
         name = self.name_edit.text().strip()
         pattern = self.pattern_edit.text().strip()
         if not name or not pattern:
-            QMessageBox.warning(self, "Atenção", "Preencha o Nome e o Executável/Processo.")
+            QMessageBox.warning(self, translate("Atenção", getattr(self.parent(), "ui_language", "pt")), translate("Preencha o Nome e o Executável/Processo.", getattr(self.parent(), "ui_language", "pt")))
             return
         self.accept()
 
     def get_rule_data(self) -> Dict[str, Any]:
+        display_curve = self.curve_combo.currentText()
+        curve = PRESET_EN_TO_PT.get(display_curve, display_curve)
+        if curve == "System Default":
+            curve = "Padrão do Sistema"
         return {
             "name": self.name_edit.text().strip(),
             "pattern": self.pattern_edit.text().strip().lower(),
             "profile": self.profile_combo.currentText(),
-            "fan_curve": self.curve_combo.currentText(),
+            "fan_curve": curve,
             "match_type": "name_or_cmdline",
             "enabled": True
         }
@@ -1037,6 +1060,7 @@ class MainWindow(QMainWindow):
         self.hardware = DAMXHardwareController()
         self.rule_manager = AppRuleManager()
         self.curve_manager = FanCurveManager()
+        self.ui_language = load_language()
 
         self.bridge = WatcherBridge()
         self.bridge.app_changed.connect(self._on_app_state_changed)
@@ -1072,6 +1096,13 @@ class MainWindow(QMainWindow):
 
         self._init_ui()
         self._init_tray()
+        self._apply_ui_language()
+
+        self.language_timer = QTimer(self)
+        self.language_timer.timeout.connect(self._refresh_localized_text)
+        self.language_timer.setInterval(150)
+        if self.ui_language == "en":
+            self.language_timer.start()
 
         self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._refresh_metrics)
@@ -1273,6 +1304,86 @@ class MainWindow(QMainWindow):
         if 0 <= index < len(self.nav_buttons):
             self.nav_buttons[index].setChecked(True)
 
+    _PRESET_SOURCE_ROLE = int(Qt.ItemDataRole.UserRole) + 41
+
+    def _curve_preset_name(self) -> str:
+        index = self.preset_combo.currentIndex()
+        source = self.preset_combo.itemData(index, self._PRESET_SOURCE_ROLE) if index >= 0 else None
+        display = self.preset_combo.currentText()
+        return str(source or PRESET_EN_TO_PT.get(display, display))
+
+    def _set_curve_preset_name(self, source_name: str) -> None:
+        for index in range(self.preset_combo.count()):
+            source = self.preset_combo.itemData(index, self._PRESET_SOURCE_ROLE)
+            if source == source_name or self.preset_combo.itemText(index) == source_name:
+                self.preset_combo.setCurrentIndex(index)
+                return
+
+    def _apply_ui_language(self) -> None:
+        translate_widget_tree(self, self.ui_language)
+        app = QApplication.instance()
+        if app is not None:
+            app.setProperty("damx_language", self.ui_language)
+        # Keep the preset's Portuguese config key separate from its localized label.
+        self.preset_combo.blockSignals(True)
+        for index in range(self.preset_combo.count()):
+            source = self.preset_combo.itemData(index, self._PRESET_SOURCE_ROLE)
+            if source is None:
+                source = self.preset_combo.itemText(index)
+                self.preset_combo.setItemData(index, source, self._PRESET_SOURCE_ROLE)
+            self.preset_combo.setItemText(index, translate(source, self.ui_language))
+        self.preset_combo.blockSignals(False)
+        for dialog in self.findChildren(AddAppDialog):
+            self._apply_dialog_language(dialog)
+        self.setWindowTitle(
+            "DAMX NitroSense - Thermal Control & Profiles"
+            if self.ui_language == "en"
+            else "DAMX NitroSense - Controle Térmico & Perfis"
+        )
+        language_timer = getattr(self, "language_timer", None)
+        if language_timer is not None:
+            if self.ui_language == "en":
+                language_timer.start()
+            else:
+                language_timer.stop()
+
+    def _refresh_localized_text(self) -> None:
+        if self.ui_language == "en":
+            translate_widget_tree(self, self.ui_language)
+
+    def _message(self, kind: str, title: str, message: str, *args):
+        show = getattr(QMessageBox, kind)
+        return show(
+            self,
+            translate(title, self.ui_language),
+            translate(message, self.ui_language),
+            *args,
+        )
+
+    def _on_language_changed(self, index: int) -> None:
+        language = self.language_combo.itemData(index)
+        if language not in ("pt", "en") or language == self.ui_language:
+            return
+        self.ui_language = language
+        try:
+            save_language(language)
+        except OSError as exc:
+            logger.warning("Could not save UI language preference: %s", exc)
+        self._apply_ui_language()
+        self._refresh_metrics()
+
+    def _apply_dialog_language(self, dialog: "AddAppDialog") -> None:
+        translate_widget_tree(dialog, self.ui_language)
+        role = self._PRESET_SOURCE_ROLE
+        dialog.curve_combo.blockSignals(True)
+        for index in range(dialog.curve_combo.count()):
+            source = dialog.curve_combo.itemData(index, role)
+            if source is None:
+                source = dialog.curve_combo.itemText(index)
+                dialog.curve_combo.setItemData(index, source, role)
+            dialog.curve_combo.setItemText(index, translate(source, self.ui_language))
+        dialog.curve_combo.blockSignals(False)
+
     # --- PAGE 0: PAINEL INICIAL (Official NitroSense Dashboard) ---
 
     def _init_page_home(self):
@@ -1382,6 +1493,7 @@ class MainWindow(QMainWindow):
         top_ctrl.addWidget(p_lbl)
 
         self.preset_combo = QComboBox()
+        self.preset_combo.setProperty("damx_i18n_skip_combo_items", True)
         presets = list(self.curve_manager.config.get("presets", {}).keys())
         self.preset_combo.addItems(presets)
         current_preset = self.curve_manager.config.get("selected_preset_cpu", "Silenciosa")
@@ -1630,6 +1742,20 @@ class MainWindow(QMainWindow):
 
         scroll.setWidget(content)
         outer.addWidget(scroll)
+
+        language_group = QGroupBox("LANGUAGE / IDIOMA")
+        language_layout = QHBoxLayout(language_group)
+        language_layout.addWidget(QLabel("Idioma da interface:"))
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("Português (Brasil)", "pt")
+        self.language_combo.addItem("English", "en")
+        language_index = self.language_combo.findData(self.ui_language)
+        if language_index >= 0:
+            self.language_combo.setCurrentIndex(language_index)
+        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
+        language_layout.addWidget(self.language_combo)
+        language_layout.addStretch()
+        layout.addWidget(language_group)
 
         # ── Helper: uniform inner margins for every group ─────────────────────
         def _group_layout(grp: QGroupBox, spacing: int = 10) -> QVBoxLayout:
@@ -1938,7 +2064,7 @@ class MainWindow(QMainWindow):
 
     def _on_node_card_deleted(self, target_card: PointNodeCard):
         if len(self.node_cards) <= 2:
-            QMessageBox.warning(self, "Aviso", "A curva deve ter pelo menos 2 pontos de temperatura para controle térmico.")
+            self._message("warning",  "Aviso", "A curva deve ter pelo menos 2 pontos de temperatura para controle térmico.")
             return
 
         self.nodes_layout.removeWidget(target_card)
@@ -1963,12 +2089,11 @@ class MainWindow(QMainWindow):
     def _on_save_custom_curve(self):
         pts = sorted([card.get_point() for card in self.node_cards], key=lambda p: p[0])
         self.curve_manager.set_curve_points("Personalizado", pts)
-        idx = self.preset_combo.findText("Personalizado")
-        if idx >= 0:
-            self.preset_combo.setCurrentIndex(idx)
-        QMessageBox.information(self, "Curva Salva", "Os pontos da curva foram salvos com sucesso no perfil 'Personalizado'!")
+        self._set_curve_preset_name("Personalizado")
+        self._message("information",  "Curva Salva", "Os pontos da curva foram salvos com sucesso no perfil 'Personalizado'!")
 
-    def _on_curve_preset_changed(self, preset_name: str):
+    def _on_curve_preset_changed(self, displayed_name: str):
+        preset_name = PRESET_EN_TO_PT.get(displayed_name, displayed_name)
         self.curve_manager.config["selected_preset_cpu"] = preset_name
         self.curve_manager.config["selected_preset_gpu"] = preset_name
         self.curve_manager.save_config()
@@ -1983,9 +2108,9 @@ class MainWindow(QMainWindow):
     def _sync_curve_ui_to_profile(self, profile: str):
         """Align active fan curve preset and UI widgets when the Acer platform mode changes."""
         synced = self.curve_manager.sync_preset_with_profile(profile)
-        if synced and self.preset_combo.currentText() != synced:
+        if synced and self._curve_preset_name() != synced:
             self.preset_combo.blockSignals(True)
-            self.preset_combo.setCurrentText(synced)
+            self._set_curve_preset_name(synced)
             self.preset_combo.blockSignals(False)
             curve = self.curve_manager.get_curve(synced)
             self.curve_plot.set_curve_points(curve.points, synced)
@@ -2006,7 +2131,7 @@ class MainWindow(QMainWindow):
                 self.radio_buttons[profile].blockSignals(False)
             self._sync_curve_ui_to_profile(profile)
         else:
-            QMessageBox.warning(self, "Erro ao mudar modo", msg)
+            self._message("warning",  "Erro ao mudar modo", msg)
 
     def _toggle_curve_enabled(self, enabled: bool):
         self.curve_manager.config["enabled"] = enabled
@@ -2030,7 +2155,7 @@ class MainWindow(QMainWindow):
     def _restore_auto_fans(self):
         self.enable_curve_cb.setChecked(False)
         self.hardware.set_fan_speed(0, 0)
-        QMessageBox.information(self, "Modo Automático", "Velocidade das fans restaurada para o controle automático da BIOS/DAMX.")
+        self._message("information",  "Modo Automático", "Velocidade das fans restaurada para o controle automático da BIOS/DAMX.")
 
     def _on_acoustic_cap_changed(self, value: int):
         cap = self.curve_manager.set_acoustic_cap(value)
@@ -2048,7 +2173,7 @@ class MainWindow(QMainWindow):
         self.nodes_group.setTitle(f"NÓS DE CONTROLE DA CURVA ATIVA (MÁX. {cap}%)")
         self.curve_plot.set_acoustic_cap(cap)
 
-        active_preset = self.preset_combo.currentText()
+        active_preset = self._curve_preset_name()
         if active_preset == "Personalizado":
             for card in self.node_cards:
                 card.set_max_speed(cap)
@@ -2088,7 +2213,7 @@ class MainWindow(QMainWindow):
                     self.mode_buttons[profile].setChecked(True)
                 self._sync_curve_ui_to_profile(profile)
             else:
-                QMessageBox.warning(self, "Erro ao mudar perfil", msg)
+                self._message("warning",  "Erro ao mudar perfil", msg)
 
     def _on_bat_limiter_toggled(self, checked: bool):
         ok, msg = self.hardware.set_battery_limiter(checked)
@@ -2096,7 +2221,7 @@ class MainWindow(QMainWindow):
             self.bat_limiter_cb.blockSignals(True)
             self.bat_limiter_cb.setChecked(not checked)
             self.bat_limiter_cb.blockSignals(False)
-            QMessageBox.warning(self, "Erro", msg)
+            self._message("warning",  "Erro", msg)
 
     def _on_bat_calibration_toggled(self, checked: bool):
         ok, msg = self.hardware.set_battery_calibration(checked)
@@ -2104,7 +2229,7 @@ class MainWindow(QMainWindow):
             self.bat_calibration_cb.blockSignals(True)
             self.bat_calibration_cb.setChecked(not checked)
             self.bat_calibration_cb.blockSignals(False)
-            QMessageBox.warning(self, "Erro", msg)
+            self._message("warning",  "Erro", msg)
 
     def _on_usb_charging_changed(self, index: int):
         val = self.usb_charging_combo.currentData()
@@ -2112,7 +2237,7 @@ class MainWindow(QMainWindow):
             return
         ok, msg = self.hardware.set_usb_charging(int(val))
         if not ok:
-            QMessageBox.warning(self, "Erro", msg)
+            self._message("warning",  "Erro", msg)
 
     def _on_kbd_timeout_toggled(self, checked: bool):
         ok, msg = self.hardware.set_backlight_timeout(checked)
@@ -2120,7 +2245,7 @@ class MainWindow(QMainWindow):
             self.kbd_timeout_cb.blockSignals(True)
             self.kbd_timeout_cb.setChecked(not checked)
             self.kbd_timeout_cb.blockSignals(False)
-            QMessageBox.warning(self, "Erro", msg)
+            self._message("warning",  "Erro", msg)
 
     def _refresh_metrics(self):
         curr_prof = self.hardware.get_current_profile()
@@ -2202,6 +2327,8 @@ class MainWindow(QMainWindow):
             self.damx_status_lbl.setText("⚠ Modo CPU/Software ativo (driver Linuwu-Sense ausente — controle de fans indisponível neste kernel)")
             self.damx_status_lbl.setStyleSheet("color: #ffb300; font-weight: 700;")
 
+        translate_widget_tree(self, self.ui_language)
+
     def _on_app_state_changed(self, active_rule):
         self._active_app_rule = active_rule
         if active_rule:
@@ -2253,6 +2380,7 @@ class MainWindow(QMainWindow):
     def _on_add_app(self):
         curves = list(self.curve_manager.config.get("presets", {}).keys())
         diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves)
+        self._apply_dialog_language(diag)
         if diag.exec() == QDialog.DialogCode.Accepted:
             data = diag.get_rule_data()
             self.rule_manager.add_rule(
@@ -2267,13 +2395,14 @@ class MainWindow(QMainWindow):
     def _on_edit_app(self):
         row = self.app_table.currentRow()
         if row < 0:
-            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para editar.")
+            self._message("information",  "Aviso", "Selecione uma regra na tabela para editar.")
             return
         apps = self.rule_manager.config.get("apps", [])
         if row < len(apps):
             rule = apps[row]
             curves = list(self.curve_manager.config.get("presets", {}).keys())
             diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves, existing_rule=rule)
+            self._apply_dialog_language(diag)
             if diag.exec() == QDialog.DialogCode.Accepted:
                 new_data = diag.get_rule_data()
                 new_data["id"] = rule["id"]
@@ -2283,13 +2412,12 @@ class MainWindow(QMainWindow):
     def _on_remove_app(self):
         row = self.app_table.currentRow()
         if row < 0:
-            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para remover.")
+            self._message("information",  "Aviso", "Selecione uma regra na tabela para remover.")
             return
         apps = self.rule_manager.config.get("apps", [])
         if row < len(apps):
             rule = apps[row]
-            reply = QMessageBox.question(
-                self, "Confirmar Remoção",
+            reply = self._message("question",  "Confirmar Remoção",
                 f"Deseja remover a regra para '{rule.get('name')}'?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
@@ -2300,7 +2428,7 @@ class MainWindow(QMainWindow):
     def _on_test_rule(self):
         row = self.app_table.currentRow()
         if row < 0:
-            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para testar.")
+            self._message("information",  "Aviso", "Selecione uma regra na tabela para testar.")
             return
         apps = self.rule_manager.config.get("apps", [])
         if row < len(apps):
@@ -2311,8 +2439,7 @@ class MainWindow(QMainWindow):
                 self.hardware.set_thermal_profile(prof)
             if curv and curv != "Padrão do Sistema":
                 self.curve_worker.set_app_curve_override(curv)
-            QMessageBox.information(
-                self, "Teste Aplicado",
+            self._message("information",  "Teste Aplicado",
                 f"Curva '{curv}' aplicada temporariamente para teste!"
                 if not self.curve_manager.config.get("manage_os_power_profile", False)
                 else f"Modo '{prof}' e Curva '{curv}' aplicados temporariamente para teste!"
@@ -2400,12 +2527,11 @@ class MainWindow(QMainWindow):
         import subprocess, shutil
         pkg_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plasmoid", "com.damx.nitrosense")
         if not os.path.exists(pkg_dir):
-            QMessageBox.warning(self, "Widget não encontrado", f"Pasta do widget não encontrada em:\n{pkg_dir}")
+            self._message("warning",  "Widget não encontrado", f"Pasta do widget não encontrada em:\n{pkg_dir}")
             return
         kpkg = shutil.which("kpackagetool6") or shutil.which("kpackagetool5")
         if not kpkg:
-            QMessageBox.warning(
-                self,
+            self._message("warning",
                 "KDE Plasma não detectado",
                 "Ferramenta kpackagetool6 não encontrada. Este recurso é para o painel do KDE Plasma.",
             )
@@ -2414,8 +2540,7 @@ class MainWindow(QMainWindow):
         if res.returncode != 0:
             res = subprocess.run([kpkg, "-t", "Plasma/Applet", "-i", pkg_dir], capture_output=True, text=True)
         if res.returncode == 0:
-            QMessageBox.information(
-                self,
+            self._message("information",
                 "Widget Instalado",
                 "Widget 'DAMX NitroSense' instalado no KDE Plasma!\n\n"
                 "Para colocá-lo na sua barra de tarefas:\n"
@@ -2423,7 +2548,7 @@ class MainWindow(QMainWindow):
                 "2. Procure por 'DAMX NitroSense' e arraste para a barra.",
             )
         else:
-            QMessageBox.warning(self, "Erro ao instalar widget", res.stderr.strip() or res.stdout.strip())
+            self._message("warning",  "Erro ao instalar widget", res.stderr.strip() or res.stdout.strip())
 
     def _reset_temp_peaks(self):
         temps = self.hardware.get_temperatures()
@@ -2642,7 +2767,7 @@ class MainWindow(QMainWindow):
             self._refresh_metrics()
 
     def _on_tray_preset_selected(self, preset_name: str):
-        self.preset_combo.setCurrentText(preset_name)
+        self._set_curve_preset_name(preset_name)
         if self.tray_icon is not None and QSystemTrayIcon.isSystemTrayAvailable():
             self.tray_icon.showMessage(
                 "DAMX NitroSense",
@@ -2774,9 +2899,9 @@ Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanc
                 f.write(content)
             import subprocess
             subprocess.run(["update-desktop-database", dest_dir], capture_output=True)
-            QMessageBox.information(self, "Menu Atualizado", "Atalho do DAMX NitroSense atualizado no menu de aplicativos com sucesso!")
+            self._message("information",  "Menu Atualizado", "Atalho do DAMX NitroSense atualizado no menu de aplicativos com sucesso!")
         except Exception as e:
-            QMessageBox.warning(self, "Erro", f"Falha ao criar atalho no menu: {e}")
+            self._message("warning",  "Erro", f"Falha ao criar atalho no menu: {e}")
 
     def closeEvent(self, event):
         keep_in_tray = (
@@ -2801,6 +2926,8 @@ Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanc
         self.watcher.stop()
         self.curve_worker.stop()
         self.refresh_timer.stop()
+        if hasattr(self, "language_timer"):
+            self.language_timer.stop()
         if self.tray_icon is not None:
             self.tray_icon.hide()
         if hasattr(self, "_ipc_server") and self._ipc_server is not None:

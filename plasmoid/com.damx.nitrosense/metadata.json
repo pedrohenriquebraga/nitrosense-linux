@@ -7,7 +7,7 @@
             }
         ],
         "Category": "System Information",
-        "Description": "Monitoramento CPU/GPU e switch rápido de modo térmico para Acer Nitro/Predator",
+        "Description": "CPU/GPU monitoring and thermal mode switching for Acer Nitro/Predator | Monitoramento CPU/GPU e troca rápida de modo térmico",
         "EnabledByDefault": true,
         "Icon": "computer-laptop",
         "Id": "com.damx.nitrosense",
