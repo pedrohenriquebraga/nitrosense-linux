@@ -1,0 +1,2897 @@
+#!/usr/bin/env python3
+"""
+DAMX NitroSense Edition - Acoustic Fan Curves & Per-App Profiles
+Official Acer NitroSense-inspired UI for Acer Nitro & Predator on Linux.
+"""
+
+import os
+import sys
+import math
+import time
+import json
+import socket
+from typing import Optional, Dict, Any, List, Tuple
+
+# Fast-path IPC for --set-mode before importing PyQt6 (instant <20ms switch from widget/taskbar)
+if "--set-mode" in sys.argv:
+    _idx = sys.argv.index("--set-mode")
+    if _idx + 1 < len(sys.argv):
+        _target_mode = sys.argv[_idx + 1].strip().lower()
+        _sock_path = f"/tmp/damx-profile-manager-ipc-{os.getuid()}"
+        if _target_mode and os.path.exists(_sock_path):
+            try:
+                _s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                _s.settimeout(1.5)
+                _s.connect(_sock_path)
+                _s.sendall(f"SET_MODE:{_target_mode}".encode("utf-8"))
+                try:
+                    _s.recv(16)
+                except Exception:
+                    pass
+                _s.close()
+                sys.exit(0)
+            except Exception:
+                pass
+
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QCheckBox, QComboBox, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QLineEdit,
+    QFormLayout, QMessageBox, QGroupBox, QFrame, QRadioButton,
+    QButtonGroup, QListWidget, QAbstractItemView, QSpinBox, QSlider,
+    QScrollArea, QSystemTrayIcon, QMenu, QSizePolicy
+)
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QPointF, QRectF
+from PyQt6.QtGui import (
+    QFont, QColor, QPainter, QPen, QBrush, QLinearGradient,
+    QPainterPath, QIcon, QAction, QPixmap, QConicalGradient
+)
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+
+try:
+    from damx_core import DAMXHardwareController
+    from damx_autoprofile import AppRuleManager, AppProfileWatcher
+    from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, PROFILE_CURVE_MAP
+except ImportError:
+    from .damx_core import DAMXHardwareController
+    from .damx_autoprofile import AppRuleManager, AppProfileWatcher
+    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, PROFILE_CURVE_MAP
+
+
+NITROSENSE_STYLE = """
+QMainWindow, QDialog {
+    background-color: #0b0c10;
+}
+
+QWidget {
+    color: #f0f2f5;
+    font-family: 'Segoe UI', 'Ubuntu', 'Roboto', 'Noto Sans', sans-serif;
+    font-size: 13px;
+}
+
+QLabel, QCheckBox, QRadioButton, QSlider {
+    background-color: transparent;
+}
+
+/* --- Top NitroSense Header --- */
+QFrame#nitroHeader {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #14151b, stop:0.65 #101116, stop:1 #1f0a10);
+    border-bottom: 2px solid #e60023;
+}
+
+/* --- Left Navigation Sidebar --- */
+QFrame#nitroSidebar {
+    background-color: #101116;
+    border-right: 1px solid #242731;
+}
+
+QPushButton.navBtn {
+    background-color: transparent;
+    color: #8c95a6;
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 0px;
+    padding: 15px 18px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.2px;
+}
+
+QPushButton.navBtn:hover {
+    background-color: rgba(230, 0, 35, 0.08);
+    color: #ffffff;
+}
+
+QPushButton.navBtn:checked {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(230, 0, 35, 0.24), stop:1 rgba(230, 0, 35, 0.03));
+    color: #ffffff;
+    border-left: 4px solid #e60023;
+}
+
+/* --- NitroSense Mode Selector Pills --- */
+QPushButton.modePill {
+    background-color: #161820;
+    color: #9aa3b2;
+    border: 1px solid #2a2e39;
+    border-radius: 4px;
+    padding: 7px 14px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+
+QPushButton.modePill:hover {
+    border: 1px solid #e60023;
+    color: #ffffff;
+    background-color: #1e1418;
+}
+
+QPushButton.modePill:checked {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #c8001e, stop:1 #ff1e38);
+    color: #ffffff;
+    border: 1px solid #ff4d63;
+}
+
+/* --- Cards & Panels --- */
+QFrame.nitroCard {
+    background-color: #13151b;
+    border: 1px solid #242834;
+    border-top: 2px solid #e60023;
+    border-radius: 6px;
+    padding: 12px;
+}
+
+QFrame.nitroCardBlue {
+    background-color: #13151b;
+    border: 1px solid #242834;
+    border-top: 2px solid #00c8ff;
+    border-radius: 6px;
+    padding: 12px;
+}
+
+QFrame.nitroSubCard {
+    background-color: #161820;
+    border: 1px solid #272b38;
+    border-radius: 6px;
+    padding: 10px;
+}
+
+QFrame.nodeCard {
+    background-color: #15171f;
+    border: 1px solid #272c38;
+    border-left: 3px solid #e60023;
+    border-radius: 5px;
+    padding: 8px 12px;
+}
+
+QFrame.nodeCard:hover {
+    border: 1px solid #e60023;
+    border-left: 3px solid #ff2e4c;
+    background-color: #1b1d26;
+}
+
+QGroupBox {
+    border: 1px solid #262a36;
+    border-radius: 6px;
+    margin-top: 16px;
+    padding-top: 18px;
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-bottom: 12px;
+    font-weight: 800;
+    font-size: 12px;
+    letter-spacing: 0.8px;
+    color: #ff2e4c;
+    background-color: #111319;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    padding: 3px 12px;
+    background-color: #181a22;
+    border: 1px solid #e60023;
+    border-radius: 4px;
+    color: #ffffff;
+}
+
+/* --- Buttons --- */
+QPushButton {
+    background-color: #1a1d26;
+    color: #f0f2f5;
+    border: 1px solid #2f3545;
+    border-radius: 4px;
+    padding: 8px 16px;
+    font-weight: 700;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+}
+
+QPushButton:hover {
+    background-color: #232734;
+    border: 1px solid #e60023;
+    color: #ffffff;
+}
+
+QPushButton:pressed {
+    background-color: #11131a;
+}
+
+QPushButton.primaryVivid {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #c8001e, stop:1 #ff1e38);
+    color: #ffffff;
+    border: 1px solid #ff455e;
+    border-radius: 4px;
+    padding: 9px 20px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+}
+
+QPushButton.primaryVivid:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #e60023, stop:1 #ff3852);
+    border: 1px solid #ffffff;
+}
+
+QPushButton.cyanVivid {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0099cc, stop:1 #00d4ff);
+    color: #07090e;
+    border: 1px solid #4be3ff;
+    border-radius: 4px;
+    padding: 9px 20px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+}
+
+QPushButton.cyanVivid:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00b8f0, stop:1 #5ce4ff);
+    border: 1px solid #ffffff;
+}
+
+QPushButton.delBtn {
+    background-color: #241217;
+    color: #ff455e;
+    border: 1px solid #6b1d29;
+    border-radius: 4px;
+    padding: 6px 12px;
+    font-weight: 800;
+}
+
+QPushButton.delBtn:hover {
+    background-color: #e60023;
+    color: #ffffff;
+    border: 1px solid #ffffff;
+}
+
+/* --- Tables --- */
+QTableWidget {
+    background-color: #111319;
+    alternate-background-color: #151821;
+    border: 1px solid #262a36;
+    gridline-color: #1f232e;
+    border-radius: 6px;
+    selection-background-color: rgba(230, 0, 35, 0.25);
+}
+
+QHeaderView::section {
+    background-color: #181b24;
+    color: #ff2e4c;
+    padding: 9px;
+    border: none;
+    border-bottom: 2px solid #e60023;
+    font-weight: 800;
+    font-size: 11px;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+}
+
+/* --- Inputs --- */
+QLineEdit, QComboBox, QSpinBox {
+    background-color: #161922;
+    border: 1px solid #2d3240;
+    border-radius: 4px;
+    padding: 7px 12px;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
+    border: 1px solid #e60023;
+    background-color: #1b1e28;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #161922;
+    color: #ffffff;
+    selection-background-color: #e60023;
+    border: 1px solid #e60023;
+}
+
+/* --- Sliders --- */
+QSlider::groove:horizontal {
+    height: 6px;
+    background: #232734;
+    border-radius: 3px;
+}
+
+QSlider::sub-page:horizontal {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00c8ff, stop:0.6 #ff9900, stop:1 #e60023);
+    border-radius: 3px;
+}
+
+QSlider::handle:horizontal {
+    background: #ffffff;
+    border: 2px solid #e60023;
+    width: 15px;
+    height: 15px;
+    margin-top: -5px;
+    margin-bottom: -5px;
+    border-radius: 8px;
+}
+
+/* --- Scrollbars --- */
+QScrollArea, QScrollArea > QWidget > QWidget {
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar:vertical {
+    background: #101116;
+    width: 8px;
+    border-radius: 4px;
+    margin: 0px;
+}
+
+QScrollBar::handle:vertical {
+    background: #3a3f52;
+    border-radius: 4px;
+    min-height: 24px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #e60023;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+}
+
+/* --- Checkboxes & Radios --- */
+QCheckBox, QRadioButton {
+    spacing: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #e0e4ec;
+}
+
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    border: 1px solid #3c4254;
+    background: #161922;
+}
+
+QCheckBox::indicator:checked {
+    background: #e60023;
+    border-color: #ff455e;
+}
+
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 9px;
+    border: 2px solid #3c4254;
+    background: #161922;
+}
+
+QRadioButton::indicator:checked {
+    background: #e60023;
+    border-color: #ffffff;
+}
+"""
+
+
+class WatcherBridge(QObject):
+    app_changed = pyqtSignal(object)
+
+
+class NitroRadialGauge(QWidget):
+    """
+    Signature Acer NitroSense circular telemetry gauge.
+    Displays live Temperature (°C) with a glowing segmented arc and Fan RPM below.
+    """
+    def __init__(self, title: str, accent_color: str = "#e60023", parent=None):
+        super().__init__(parent)
+        self.title = title
+        self.accent_color = accent_color
+        self.temp: float = 0.0
+        self.rpm: int = 0
+        self.fan_pct: int = 0
+        self.setMinimumSize(220, 248)
+
+    def set_metrics(self, temp: float, rpm: int, fan_pct: int = 0):
+        self.temp = temp
+        self.rpm = rpm
+        self.fan_pct = fan_pct
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+
+        # Carbon card background
+        painter.setBrush(QBrush(QColor("#13151b")))
+        painter.setPen(QPen(QColor("#242834"), 1))
+        painter.drawRoundedRect(1, 1, w - 2, h - 2, 6, 6)
+
+        # Top accent strip
+        painter.fillRect(2, 2, w - 4, 3, QColor(self.accent_color))
+
+        # Title at top with generous clearance
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Black))
+        painter.setPen(QPen(QColor(self.accent_color)))
+        painter.drawText(QRectF(0, 12, w, 20), Qt.AlignmentFlag.AlignCenter, self.title)
+
+        # Gauge circle geometry with balanced top and bottom margins
+        top_pad = 46
+        bottom_pad = 60
+        size = min(w - 48, h - top_pad - bottom_pad)
+        if size < 64:
+            return
+        cx = w / 2.0
+        cy = top_pad + size / 2.0
+        rect = QRectF(cx - size / 2.0, cy - size / 2.0, size, size)
+
+        # Outer dark track (240° sweep from 210° down to -30°)
+        start_angle = 210 * 16
+        total_span = -240 * 16
+
+        track_pen = QPen(QColor("#222632"), 11, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap)
+        painter.setPen(track_pen)
+        painter.drawArc(rect, start_angle, total_span)
+
+        # Tick marks around the gauge
+        num_ticks = 24
+        for i in range(num_ticks + 1):
+            frac = i / num_ticks
+            deg = 210.0 - frac * 240.0
+            rad = math.radians(deg)
+            r_outer = size / 2.0 + 8
+            r_inner = size / 2.0 + (2 if i % 4 == 0 else 5)
+            x1 = cx + r_inner * math.cos(rad)
+            y1 = cy - r_inner * math.sin(rad)
+            x2 = cx + r_outer * math.cos(rad)
+            y2 = cy - r_outer * math.sin(rad)
+            tick_color = QColor(self.accent_color) if i % 4 == 0 else QColor("#394052")
+            painter.setPen(QPen(tick_color, 2 if i % 4 == 0 else 1))
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+
+        # Active temperature arc (25°C to 100°C)
+        t_norm = max(0.0, min(1.0, (self.temp - 25.0) / 75.0))
+        if self.temp >= 85:
+            arc_color = QColor("#ff1e38")
+        elif self.temp >= 72:
+            arc_color = QColor("#ff8c00")
+        else:
+            arc_color = QColor(self.accent_color)
+
+        active_pen = QPen(arc_color, 11, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap)
+        painter.setPen(active_pen)
+        painter.drawArc(rect, start_angle, int(total_span * t_norm))
+
+        # Inner subtle ring
+        inner_rect = rect.adjusted(14, 14, -14, -14)
+        painter.setPen(QPen(QColor("#1e222d"), 1))
+        painter.drawEllipse(inner_rect)
+
+        # Center Temperature readout
+        painter.setFont(QFont("Segoe UI", 22, QFont.Weight.Black))
+        painter.setPen(QPen(QColor("#ffffff")))
+        temp_str = f"{self.temp:.0f}°C" if self.temp > 0 else "--°C"
+        painter.drawText(QRectF(cx - 55, cy - 22, 110, 32), Qt.AlignmentFlag.AlignCenter, temp_str)
+
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#8c95a6")))
+        painter.drawText(QRectF(cx - 50, cy + 12, 100, 16), Qt.AlignmentFlag.AlignCenter, "TEMPERATURA")
+
+        # Bottom RPM & Fan % bar with comfortable bottom padding
+        rpm_y = max(cy + size * 0.25 + 14, h - 54)
+        painter.setFont(QFont("Segoe UI", 13, QFont.Weight.Black))
+        painter.setPen(QPen(QColor("#ffffff")))
+        pct_txt = f"  ({self.fan_pct}%)" if self.fan_pct > 0 else "  (AUTO)"
+        painter.drawText(QRectF(0, rpm_y, w, 22), Qt.AlignmentFlag.AlignCenter, f"{self.rpm} RPM")
+
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor(self.accent_color)))
+        painter.drawText(QRectF(0, rpm_y + 22, w, 16), Qt.AlignmentFlag.AlignCenter, f"VENTOINHA{pct_txt}")
+
+
+class PointNodeCard(QFrame):
+    """
+    NitroSense-styled interactive card for a fan curve control point (capped at configurable acoustic ceiling).
+    """
+    point_changed = pyqtSignal()
+    point_deleted = pyqtSignal(object)
+
+    def __init__(self, index: int, temp: int, speed: int, max_speed: int = 80, parent=None):
+        super().__init__(parent)
+        self.setProperty("class", "nodeCard")
+        self.index = index
+        self.max_speed = max(80, min(100, int(max_speed)))
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 7, 10, 7)
+        layout.setSpacing(14)
+
+        self.badge = QLabel(f"NÓ {index + 1:02d}")
+        self.badge.setStyleSheet("""
+            background: rgba(230, 0, 35, 0.18);
+            color: #ff455e;
+            border: 1px solid rgba(230, 0, 35, 0.5);
+            border-radius: 4px;
+            padding: 4px 10px;
+            font-weight: 900;
+            font-size: 11px;
+            letter-spacing: 1px;
+        """)
+        layout.addWidget(self.badge)
+
+        temp_box = QHBoxLayout()
+        temp_box.setSpacing(6)
+        t_lbl = QLabel("TEMP:")
+        t_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px;")
+        temp_box.addWidget(t_lbl)
+
+        self.temp_spin = QSpinBox()
+        self.temp_spin.setRange(30, 100)
+        self.temp_spin.setValue(temp)
+        self.temp_spin.setSuffix(" °C")
+        self.temp_spin.setFixedWidth(85)
+        self.temp_spin.valueChanged.connect(self._on_values_changed)
+        temp_box.addWidget(self.temp_spin)
+        layout.addLayout(temp_box)
+
+        fan_box = QHBoxLayout()
+        fan_box.setSpacing(8)
+        f_lbl = QLabel("FAN:")
+        f_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px;")
+        fan_box.addWidget(f_lbl)
+
+        self.fan_slider = QSlider(Qt.Orientation.Horizontal)
+        self.fan_slider.setRange(0, self.max_speed)
+        clamped_speed = min(self.max_speed, speed)
+        self.fan_slider.setValue(clamped_speed)
+        self.fan_slider.setToolTip(f"Velocidade limitada ao teto acústico configurado ({self.max_speed}%)")
+        self.fan_slider.setMinimumWidth(120)
+        self.fan_slider.valueChanged.connect(self._on_slider_changed)
+        fan_box.addWidget(self.fan_slider)
+
+        self.fan_val_lbl = QLabel(f"{clamped_speed}%")
+        self.fan_val_lbl.setFixedWidth(45)
+        self._update_val_label_color(clamped_speed)
+        fan_box.addWidget(self.fan_val_lbl)
+
+        layout.addLayout(fan_box, 1)
+
+        self.del_btn = QPushButton("✕")
+        self.del_btn.setProperty("class", "delBtn")
+        self.del_btn.setToolTip("Remover este ponto da curva")
+        self.del_btn.setFixedSize(28, 28)
+        self.del_btn.clicked.connect(lambda: self.point_deleted.emit(self))
+        layout.addWidget(self.del_btn)
+
+    def _update_val_label_color(self, speed: int):
+        if speed <= 35:
+            color = "#00c8ff"
+        elif speed <= 60:
+            color = "#ffaa00"
+        else:
+            color = "#ff2e4c"
+        self.fan_val_lbl.setStyleSheet(f"font-weight: 900; font-size: 13px; color: {color};")
+
+    def _on_slider_changed(self, val):
+        self.fan_val_lbl.setText(f"{val}%")
+        self._update_val_label_color(val)
+        self.point_changed.emit()
+
+    def _on_values_changed(self, val):
+        self.point_changed.emit()
+
+    def get_point(self) -> Tuple[int, int]:
+        return (self.temp_spin.value(), self.fan_slider.value())
+
+    def update_index(self, new_index: int):
+        self.index = new_index
+        self.badge.setText(f"NÓ {new_index + 1:02d}")
+
+    def set_max_speed(self, max_speed: int):
+        self.max_speed = max(80, min(100, int(max_speed)))
+        self.fan_slider.setRange(0, self.max_speed)
+        self.fan_slider.setToolTip(f"Velocidade limitada ao teto acústico configurado ({self.max_speed}%)")
+        if self.fan_slider.value() > self.max_speed:
+            self.fan_slider.setValue(self.max_speed)
+
+
+class FanCurvePlotWidget(QWidget):
+    """
+    NitroSense-styled 2D acoustic fan curve plot with configurable cap marker and live CPU/GPU markers.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(235)
+        self.curve_points: List[Tuple[int, int]] = []
+        self.current_cpu_temp: float = 0.0
+        self.current_gpu_temp: float = 0.0
+        self.curve_name: str = "Silenciosa"
+        self.acoustic_cap: int = 80
+
+    def set_acoustic_cap(self, cap: int):
+        self.acoustic_cap = max(80, min(100, int(cap)))
+        self.update()
+
+    def set_curve_points(self, points: List[Tuple[int, int]], name: str = ""):
+        self.curve_points = sorted(points, key=lambda p: p[0])
+        if name:
+            self.curve_name = name
+        self.update()
+
+    def set_current_temps(self, cpu_temp: float, gpu_temp: float):
+        self.current_cpu_temp = cpu_temp
+        self.current_gpu_temp = gpu_temp
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+
+        left, right, top, bottom = 48, 22, 28, 32
+        plot_w = w - left - right
+        plot_h = h - top - bottom
+        if plot_w <= 10 or plot_h <= 10:
+            return
+
+        painter.fillRect(0, 0, w, h, QColor("#13151b"))
+        painter.fillRect(left, top, plot_w, plot_h, QColor("#0b0c10"))
+
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#e0e4ec")))
+        painter.drawText(left, top - 8, f"CURVA ACÚSTICA: {self.curve_name.upper()}")
+
+        painter.setFont(QFont("Segoe UI", 8))
+        pen_grid = QPen(QColor("#202430"), 1, Qt.PenStyle.DashLine)
+        pen_text = QPen(QColor("#7e8796"))
+
+        for speed in range(0, 101, 25):
+            y = int(top + plot_h - (speed / 100.0) * plot_h)
+            painter.setPen(pen_grid)
+            painter.drawLine(left, y, left + plot_w, y)
+            painter.setPen(pen_text)
+            painter.drawText(6, y + 4, f"{speed}%")
+
+        # Configurable Acoustic Cap line
+        y_cap = int(top + plot_h - (self.acoustic_cap / 100.0) * plot_h)
+        painter.setPen(QPen(QColor(230, 0, 35, 160), 1, Qt.PenStyle.DotLine))
+        painter.drawLine(left, y_cap, left + plot_w, y_cap)
+        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#ff455e")))
+        cap_label_y = y_cap + 11 if self.acoustic_cap >= 97 else y_cap - 3
+        painter.drawText(left + plot_w - 104, cap_label_y, f"TETO ACÚSTICO {self.acoustic_cap}%")
+
+        t_min, t_max = 30, 100
+        painter.setFont(QFont("Segoe UI", 8))
+        for temp in range(30, 101, 10):
+            x = int(left + ((temp - t_min) / (t_max - t_min)) * plot_w)
+            painter.setPen(pen_grid)
+            painter.drawLine(x, top, x, top + plot_h)
+            painter.setPen(pen_text)
+            painter.drawText(x - 12, h - 10, f"{temp}°C")
+
+        painter.setPen(QPen(QColor("#2c3140"), 1))
+        painter.drawRect(left, top, plot_w, plot_h)
+
+        if self.curve_points:
+            screen_pts = []
+            for t, s in self.curve_points:
+                ct = max(t_min, min(t_max, t))
+                cs = max(0, min(100, s))
+                px = left + ((ct - t_min) / (t_max - t_min)) * plot_w
+                py = (top + plot_h) - (cs / 100.0) * plot_h
+                screen_pts.append(QPointF(px, py))
+
+            path = QPainterPath()
+            path.moveTo(screen_pts[0].x(), top + plot_h)
+            for pt in screen_pts:
+                path.lineTo(pt)
+            path.lineTo(screen_pts[-1].x(), top + plot_h)
+            path.closeSubpath()
+
+            grad = QLinearGradient(0, top, 0, top + plot_h)
+            grad.setColorAt(0.0, QColor(230, 0, 35, 95))
+            grad.setColorAt(0.6, QColor(230, 0, 35, 30))
+            grad.setColorAt(1.0, QColor(230, 0, 35, 5))
+            painter.fillPath(path, QBrush(grad))
+
+            painter.setPen(QPen(QColor("#ff1e38"), 3))
+            for i in range(len(screen_pts) - 1):
+                painter.drawLine(screen_pts[i], screen_pts[i + 1])
+
+            for pt in screen_pts:
+                painter.setBrush(QBrush(QColor("#ffffff")))
+                painter.setPen(QPen(QColor("#e60023"), 2))
+                painter.drawEllipse(pt, 5, 5)
+
+        if self.current_cpu_temp > 0:
+            cx = left + ((max(t_min, min(t_max, self.current_cpu_temp)) - t_min) / (t_max - t_min)) * plot_w
+            painter.setPen(QPen(QColor("#00c8ff"), 2, Qt.PenStyle.DashLine))
+            painter.drawLine(int(cx), top, int(cx), top + plot_h)
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.setPen(QColor("#00c8ff"))
+            painter.drawText(int(cx) - 24, top + 14, f"CPU {self.current_cpu_temp:.0f}°")
+
+        if self.current_gpu_temp > 0:
+            gx = left + ((max(t_min, min(t_max, self.current_gpu_temp)) - t_min) / (t_max - t_min)) * plot_w
+            painter.setPen(QPen(QColor("#ffaa00"), 2, Qt.PenStyle.DashLine))
+            painter.drawLine(int(gx), top, int(gx), top + plot_h)
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.setPen(QColor("#ffaa00"))
+            painter.drawText(int(gx) + 4, top + 28, f"GPU {self.current_gpu_temp:.0f}°")
+
+
+class TemperatureHistoryWidget(QWidget):
+    """
+    NitroSense-styled rolling 90-second temperature history monitor.
+    CPU in Electric Cyan (#00c8ff), GPU in Nitro Crimson (#ff1e38).
+    """
+    MAX_SAMPLES = 60
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(235)
+        self._cpu_history: List[float] = []
+        self._gpu_history: List[float] = []
+
+    def add_sample(self, cpu_temp: float, gpu_temp: float):
+        if cpu_temp > 0 or gpu_temp > 0 or not self._cpu_history:
+            self._cpu_history.append(cpu_temp)
+            self._gpu_history.append(gpu_temp)
+            if len(self._cpu_history) > self.MAX_SAMPLES:
+                self._cpu_history.pop(0)
+            if len(self._gpu_history) > self.MAX_SAMPLES:
+                self._gpu_history.pop(0)
+            self.update()
+
+    def _temp_to_y(self, temp: float, top: int, plot_h: int) -> float:
+        t_min, t_max = 30.0, 100.0
+        clamped = max(t_min, min(t_max, temp))
+        return (top + plot_h) - ((clamped - t_min) / (t_max - t_min)) * plot_h
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+        left, right, top, bottom = 46, 20, 28, 32
+        plot_w = w - left - right
+        plot_h = h - top - bottom
+        if plot_w <= 10 or plot_h <= 10:
+            return
+
+        painter.fillRect(0, 0, w, h, QColor("#13151b"))
+        painter.fillRect(left, top, plot_w, plot_h, QColor("#0b0c10"))
+
+        painter.setFont(QFont("Segoe UI", 8))
+        pen_grid = QPen(QColor("#202430"), 1, Qt.PenStyle.DashLine)
+        pen_text = QPen(QColor("#7e8796"))
+
+        for temp in [30, 50, 70, 90, 100]:
+            y = int(self._temp_to_y(temp, top, plot_h))
+            painter.setPen(pen_grid)
+            painter.drawLine(left, y, left + plot_w, y)
+            painter.setPen(pen_text)
+            painter.drawText(6, y + 4, f"{temp}°C")
+
+        for i in range(5):
+            x = int(left + (i / 4.0) * plot_w)
+            painter.setPen(pen_grid)
+            painter.drawLine(x, top, x, top + plot_h)
+
+        painter.setPen(pen_text)
+        painter.drawText(left, h - 10, "-90s")
+        painter.drawText(left + int(plot_w * 0.5) - 10, h - 10, "-45s")
+        painter.drawText(left + plot_w - 30, h - 10, "Agora")
+
+        painter.setPen(QPen(QColor("#2c3140"), 1))
+        painter.drawRect(left, top, plot_w, plot_h)
+
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.setPen(QPen(QColor("#e0e4ec")))
+        painter.drawText(left, top - 8, "MONITORAMENTO TÉRMICO EM TEMPO REAL")
+
+        def draw_line(history: List[float], color: str, label: str, label_x: int):
+            n = len(history)
+            if n == 0:
+                return
+            if n == 1:
+                pt = QPointF(left + plot_w, self._temp_to_y(history[0], top, plot_h))
+                painter.setBrush(QBrush(QColor(color)))
+                painter.setPen(QPen(QColor("#ffffff"), 1))
+                painter.drawEllipse(pt, 4, 4)
+                painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                painter.setPen(QPen(QColor(color)))
+                painter.drawText(label_x, top - 8, f"{label} {history[0]:.0f}°C")
+                return
+
+            pts = []
+            for i, t in enumerate(history):
+                x = left + (i / max(1, self.MAX_SAMPLES - 1)) * plot_w
+                y = self._temp_to_y(t, top, plot_h)
+                pts.append(QPointF(x, y))
+
+            path = QPainterPath()
+            path.moveTo(pts[0].x(), top + plot_h)
+            for pt in pts:
+                path.lineTo(pt)
+            path.lineTo(pts[-1].x(), top + plot_h)
+            path.closeSubpath()
+
+            fill_color = QColor(color)
+            fill_color.setAlpha(30)
+            painter.fillPath(path, QBrush(fill_color))
+
+            painter.setPen(QPen(QColor(color), 2.5))
+            for i in range(len(pts) - 1):
+                painter.drawLine(pts[i], pts[i + 1])
+
+            last_pt = pts[-1]
+            painter.setBrush(QBrush(QColor(color)))
+            painter.setPen(QPen(QColor("#ffffff"), 1.5))
+            painter.drawEllipse(last_pt, 4, 4)
+
+            painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            painter.setPen(QPen(QColor(color)))
+            painter.drawText(label_x, top - 8, f"{label} {history[-1]:.0f}°C")
+
+        draw_line(self._cpu_history, "#00c8ff", "CPU", left + plot_w - 138)
+        draw_line(self._gpu_history, "#ff1e38", "GPU", left + plot_w - 66)
+
+
+class AddAppDialog(QDialog):
+    def __init__(self, parent=None, available_profiles: Optional[List[str]] = None,
+                 available_curves: Optional[List[str]] = None, existing_rule: Optional[Dict] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Configurar Regra de Aplicativo" if not existing_rule else "Editar Regra")
+        self.resize(540, 460)
+        self.setStyleSheet(NITROSENSE_STYLE)
+
+        self.available_profiles = available_profiles or ["low-power", "quiet", "balanced", "balanced-performance"]
+        self.available_curves = ["Padrão do Sistema"] + (available_curves or [
+            "Eco",
+            "Silenciosa",
+            "Normal",
+            "Desempenho",
+            "Turbo",
+            "Personalizado"
+        ])
+        self.existing_rule = existing_rule
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.setContentsMargins(20, 20, 20, 20)
+
+        header = QLabel("PERFIL DE DESEMPENHO & CURVA POR APLICATIVO")
+        header.setStyleSheet("font-size: 15px; font-weight: 900; color: #ff2e4c; letter-spacing: 0.8px;")
+        layout.addWidget(header)
+
+        sub = QLabel("Quando este aplicativo abrir, o DAMX NitroSense ativará automaticamente o modo e a curva acústica selecionados.")
+        sub.setStyleSheet("color: #8c95a6; font-size: 12px;")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+
+        form = QFormLayout()
+        form.setSpacing(12)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Ex: Steam, Cyberpunk 2077, Blender, VS Code")
+        form.addRow("Nome do App:", self.name_edit)
+
+        self.pattern_edit = QLineEdit()
+        self.pattern_edit.setPlaceholderText("Ex: steam, cyberpunk2077, blender, code")
+        form.addRow("Executável / Processo:", self.pattern_edit)
+
+        picker_layout = QHBoxLayout()
+        self.pick_proc_btn = QPushButton("Selecionar dos Apps Abertos Agora...")
+        self.pick_proc_btn.clicked.connect(self._open_process_picker)
+        picker_layout.addWidget(self.pick_proc_btn)
+        form.addRow("", picker_layout)
+
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItems(self.available_profiles)
+        form.addRow("Modo NitroSense:", self.profile_combo)
+
+        self.curve_combo = QComboBox()
+        self.curve_combo.addItems(self.available_curves)
+        form.addRow("Curva Térmica Acústica:", self.curve_combo)
+
+        layout.addLayout(form)
+        layout.addStretch()
+
+        btn_box = QHBoxLayout()
+        btn_box.addStretch()
+
+        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn.clicked.connect(self.reject)
+        btn_box.addWidget(self.cancel_btn)
+
+        self.save_btn = QPushButton("SALVAR REGRA", self)
+        self.save_btn.setProperty("class", "primaryVivid")
+        self.save_btn.clicked.connect(self._save)
+        btn_box.addWidget(self.save_btn)
+
+        layout.addLayout(btn_box)
+
+        if self.existing_rule:
+            self.name_edit.setText(self.existing_rule.get("name", ""))
+            self.pattern_edit.setText(self.existing_rule.get("pattern", ""))
+            prof = self.existing_rule.get("profile", "")
+            idx = self.profile_combo.findText(prof)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+
+            curv = self.existing_rule.get("fan_curve", "Padrão do Sistema")
+            c_idx = self.curve_combo.findText(curv)
+            if c_idx >= 0:
+                self.curve_combo.setCurrentIndex(c_idx)
+
+    def _open_process_picker(self):
+        diag = QDialog(self)
+        diag.setWindowTitle("Selecione um Processo em Execução")
+        diag.resize(420, 500)
+        diag.setStyleSheet(NITROSENSE_STYLE)
+
+        d_layout = QVBoxLayout(diag)
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText("Filtrar processos abertos...")
+        d_layout.addWidget(filter_edit)
+
+        list_widget = QListWidget()
+        list_widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+
+        import psutil
+        procs = sorted(list({p.info['name'] for p in psutil.process_iter(['name']) if p.info.get('name')}))
+        for pr in procs:
+            list_widget.addItem(pr)
+
+        def filter_list(text):
+            for i in range(list_widget.count()):
+                item = list_widget.item(i)
+                item.setHidden(text.lower() not in item.text().lower())
+
+        filter_edit.textChanged.connect(filter_list)
+        d_layout.addWidget(list_widget)
+
+        select_btn = QPushButton("SELECIONAR")
+        select_btn.setProperty("class", "primaryVivid")
+
+        def on_select():
+            selected = list_widget.currentItem()
+            if selected:
+                proc_name = selected.text()
+                self.pattern_edit.setText(proc_name)
+                if not self.name_edit.text():
+                    self.name_edit.setText(proc_name.capitalize())
+                diag.accept()
+
+        select_btn.clicked.connect(on_select)
+        d_layout.addWidget(select_btn)
+        diag.exec()
+
+    def _save(self):
+        name = self.name_edit.text().strip()
+        pattern = self.pattern_edit.text().strip()
+        if not name or not pattern:
+            QMessageBox.warning(self, "Atenção", "Preencha o Nome e o Executável/Processo.")
+            return
+        self.accept()
+
+    def get_rule_data(self) -> Dict[str, Any]:
+        return {
+            "name": self.name_edit.text().strip(),
+            "pattern": self.pattern_edit.text().strip().lower(),
+            "profile": self.profile_combo.currentText(),
+            "fan_curve": self.curve_combo.currentText(),
+            "match_type": "name_or_cmdline",
+            "enabled": True
+        }
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("DAMX NitroSense - Controle Térmico & Perfis")
+        self.resize(1040, 780)
+        self.setStyleSheet(NITROSENSE_STYLE)
+
+        self._force_quit = False
+        self._tray_notified = False
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+
+        self.hardware = DAMXHardwareController()
+        self.rule_manager = AppRuleManager()
+        self.curve_manager = FanCurveManager()
+
+        self.bridge = WatcherBridge()
+        self.bridge.app_changed.connect(self._on_app_state_changed)
+
+        self.curve_worker = FanCurveWorker(self.curve_manager, self.hardware)
+        if self.curve_manager.config.get("enabled", True):
+            self.curve_worker.start()
+
+        self.watcher = AppProfileWatcher(
+            self.rule_manager,
+            self.hardware,
+            curve_worker=self.curve_worker,
+            on_app_changed=lambda rule: self.bridge.app_changed.emit(rule)
+        )
+        self.watcher.set_fan_config(self.curve_manager.config)
+        self.watcher.start()
+
+        self.node_cards: List[PointNodeCard] = []
+        self.mode_buttons: Dict[str, QPushButton] = {}
+        self.tray_mode_actions: Dict[str, QAction] = {}
+        self.tray_preset_actions: Dict[str, QAction] = {}
+        self.peak_cpu_temp: float = 0.0
+        self.peak_gpu_temp: float = 0.0
+        self._cpu_temp_sum: float = 0.0
+        self._gpu_temp_sum: float = 0.0
+        self._temp_samples: int = 0
+        self.session_mode_seconds: Dict[str, float] = {}
+        self._last_stats_ts: float = time.monotonic()
+        self._last_power_state: Optional[str] = None
+        self._power_enforce_until: float = 0.0
+        self._power_manual_override: bool = False
+        self._active_app_rule: Optional[Dict[str, Any]] = None
+
+        self._init_ui()
+        self._init_tray()
+
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(self._refresh_metrics)
+        self.refresh_timer.start(1500)
+
+        self._refresh_metrics()
+
+    def _init_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_vbox = QVBoxLayout(central)
+        main_vbox.setContentsMargins(0, 0, 0, 0)
+        main_vbox.setSpacing(0)
+
+        # --- TOP NITROSENSE HEADER BAR ---
+        header_frame = QFrame()
+        header_frame.setObjectName("nitroHeader")
+        header_frame.setFixedHeight(68)
+        h_layout = QHBoxLayout(header_frame)
+        h_layout.setContentsMargins(20, 8, 20, 8)
+        h_layout.setSpacing(16)
+
+        # NitroSense Brand Logo
+        brand_box = QVBoxLayout()
+        brand_box.setSpacing(1)
+        logo_row = QHBoxLayout()
+        logo_row.setSpacing(8)
+        slash = QLabel("◢")
+        slash.setStyleSheet("color: #e60023; font-size: 20px; font-weight: 900;")
+        logo_row.addWidget(slash)
+
+        app_title = QLabel("NITROSENSE")
+        app_title.setStyleSheet("font-size: 21px; font-weight: 900; color: #ffffff; letter-spacing: 3px;")
+        logo_row.addWidget(app_title)
+
+        damx_tag = QLabel("DAMX")
+        damx_tag.setStyleSheet("""
+            background-color: #e60023;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 900;
+            padding: 2px 6px;
+            border-radius: 3px;
+            letter-spacing: 1px;
+        """)
+        logo_row.addWidget(damx_tag)
+        logo_row.addStretch()
+        brand_box.addLayout(logo_row)
+
+        title_sub = QLabel("CONTROLE TÉRMICO ACÚSTICO & PERFIS AUTOMÁTICOS")
+        title_sub.setStyleSheet("font-size: 10px; color: #7e8796; font-weight: 700; letter-spacing: 1.4px;")
+        brand_box.addWidget(title_sub)
+        h_layout.addLayout(brand_box)
+
+        h_layout.addStretch()
+
+        # Quick Mode Switcher Pills in Header (NitroSense style)
+        mode_lbl = QLabel("MODO:")
+        mode_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px; letter-spacing: 1px;")
+        h_layout.addWidget(mode_lbl)
+
+        self.header_mode_group = QButtonGroup(self)
+        self.header_mode_group.setExclusive(True)
+
+        profile_labels = {
+            "low-power": "ECO",
+            "quiet": "SILENCIOSO",
+            "balanced": "EQUILIBRADO",
+            "balanced-performance": "DESEMPENHO",
+            "performance": "DESEMPENHO",
+            "turbo": "TURBO"
+        }
+
+        available = self.hardware.get_available_profiles()
+        current_prof = self.hardware.get_current_profile()
+        for prof in available:
+            label = profile_labels.get(prof, prof.upper())
+            btn = QPushButton(label)
+            btn.setProperty("class", "modePill")
+            btn.setCheckable(True)
+            if prof == current_prof:
+                btn.setChecked(True)
+            btn.clicked.connect(lambda checked, p=prof: self._on_header_mode_clicked(p))
+            self.header_mode_group.addButton(btn)
+            self.mode_buttons[prof] = btn
+            h_layout.addWidget(btn)
+
+        # AC / Battery Badge
+        self.power_badge = QLabel("⚡ AC")
+        self.power_badge.setStyleSheet("""
+            background-color: #161820;
+            color: #00c8ff;
+            border: 1px solid #2a2e39;
+            border-radius: 4px;
+            padding: 6px 10px;
+            font-weight: 800;
+            font-size: 11px;
+        """)
+        h_layout.addWidget(self.power_badge)
+
+        main_vbox.addWidget(header_frame)
+
+        # --- BODY: LEFT SIDEBAR + STACKED PAGES ---
+        body_hbox = QHBoxLayout()
+        body_hbox.setContentsMargins(0, 0, 0, 0)
+        body_hbox.setSpacing(0)
+
+        # Left Sidebar
+        sidebar = QFrame()
+        sidebar.setObjectName("nitroSidebar")
+        sidebar.setFixedWidth(226)
+        sb_layout = QVBoxLayout(sidebar)
+        sb_layout.setContentsMargins(0, 14, 0, 14)
+        sb_layout.setSpacing(4)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+
+        self.nav_buttons: List[QPushButton] = []
+        nav_items = [
+            ("🏠   PAINEL INICIAL", 0),
+            ("🌀   CURVAS DE FAN", 1),
+            ("🎮   PERFIS POR APP", 2),
+            ("🔋   RECURSOS ACER", 3),
+            ("⚙️   SISTEMA", 4),
+        ]
+
+        for text, idx in nav_items:
+            nb = QPushButton(text)
+            nb.setProperty("class", "navBtn")
+            nb.setCheckable(True)
+            if idx == 0:
+                nb.setChecked(True)
+            nb.clicked.connect(lambda checked=False, i=idx: self._switch_page(i))
+            self.nav_group.addButton(nb)
+            self.nav_buttons.append(nb)
+            sb_layout.addWidget(nb)
+
+        sb_layout.addStretch()
+
+        # Sidebar bottom status card
+        self.sidebar_status_card = QFrame()
+        self.sidebar_status_card.setProperty("class", "nitroSubCard")
+        ssc_layout = QVBoxLayout(self.sidebar_status_card)
+        ssc_layout.setContentsMargins(4, 4, 4, 4)
+        ssc_layout.setSpacing(4)
+
+        self.status_dot_lbl = QLabel("● MONITORAMENTO ATIVO")
+        self.status_dot_lbl.setStyleSheet("color: #00e676; font-weight: 900; font-size: 10px; letter-spacing: 0.4px;")
+        self.status_dot_lbl.setWordWrap(True)
+        ssc_layout.addWidget(self.status_dot_lbl)
+
+        self.status_label = QLabel("MODO: BALANCED")
+        self.status_label.setStyleSheet("color: #ffffff; font-weight: 800; font-size: 11px;")
+        self.status_label.setWordWrap(True)
+        ssc_layout.addWidget(self.status_label)
+
+        self.sidebar_curve_lbl = QLabel("Curva: Silenciosa")
+        self.sidebar_curve_lbl.setStyleSheet("color: #8c95a6; font-size: 10px;")
+        self.sidebar_curve_lbl.setWordWrap(True)
+        ssc_layout.addWidget(self.sidebar_curve_lbl)
+
+        sb_wrap = QHBoxLayout()
+        sb_wrap.setContentsMargins(12, 0, 12, 0)
+        sb_wrap.addWidget(self.sidebar_status_card)
+        sb_layout.addLayout(sb_wrap)
+
+        body_hbox.addWidget(sidebar)
+
+        # Main Stacked Pages
+        self.pages = QStackedWidget()
+        self.pages.setContentsMargins(18, 16, 18, 16)
+
+        self.page_home = QWidget()
+        self._init_page_home()
+        self.pages.addWidget(self.page_home)
+
+        self.page_curves = QWidget()
+        self._init_page_curves()
+        self.pages.addWidget(self.page_curves)
+
+        self.page_apps = QWidget()
+        self._init_page_apps()
+        self.pages.addWidget(self.page_apps)
+
+        self.page_acer = QWidget()
+        self._init_page_acer()
+        self.pages.addWidget(self.page_acer)
+
+        self.page_settings = QWidget()
+        self._init_page_settings()
+        self.pages.addWidget(self.page_settings)
+
+        body_hbox.addWidget(self.pages, 1)
+        main_vbox.addLayout(body_hbox, 1)
+
+    def _switch_page(self, index: int):
+        self.pages.setCurrentIndex(index)
+        if 0 <= index < len(self.nav_buttons):
+            self.nav_buttons[index].setChecked(True)
+
+    # --- PAGE 0: PAINEL INICIAL (Official NitroSense Dashboard) ---
+
+    def _init_page_home(self):
+        layout = QVBoxLayout(self.page_home)
+        layout.setSpacing(14)
+
+        # Gauges + Quick Summary Row
+        gauges_row = QHBoxLayout()
+        gauges_row.setSpacing(14)
+
+        self.cpu_gauge = NitroRadialGauge("CPU", "#00c8ff", self)
+        gauges_row.addWidget(self.cpu_gauge, 1)
+
+        self.gpu_gauge = NitroRadialGauge("GPU", "#ff1e38", self)
+        gauges_row.addWidget(self.gpu_gauge, 1)
+
+        # Right-side Quick Control Panel (like NitroSense right summary column)
+        quick_card = QFrame()
+        quick_card.setProperty("class", "nitroCard")
+        qc_layout = QVBoxLayout(quick_card)
+        qc_layout.setSpacing(10)
+
+        qc_title = QLabel("RESUMO NITROSENSE")
+        qc_title.setStyleSheet("color: #ff2e4c; font-weight: 900; font-size: 12px; letter-spacing: 1.2px;")
+        qc_layout.addWidget(qc_title)
+
+        self.home_preset_lbl = QLabel("Curva Ativa: --")
+        self.home_preset_lbl.setStyleSheet("color: #ffffff; font-weight: 700; font-size: 12px;")
+        self.home_preset_lbl.setWordWrap(True)
+        qc_layout.addWidget(self.home_preset_lbl)
+
+        self.home_app_lbl = QLabel("App Monitorado: Nenhum")
+        self.home_app_lbl.setStyleSheet("color: #8c95a6; font-size: 12px;")
+        self.home_app_lbl.setWordWrap(True)
+        qc_layout.addWidget(self.home_app_lbl)
+
+        cap_val = self.curve_manager.get_acoustic_cap()
+        self.home_cap_lbl = QLabel(f"Teto Acústico: Máximo {cap_val}% RPM")
+        self.home_cap_lbl.setStyleSheet("color: #00c8ff; font-weight: 700; font-size: 11px;")
+        qc_layout.addWidget(self.home_cap_lbl)
+
+        self.home_sys_lbl = QLabel("CPU: --%  |  RAM: --%  |  Bateria: --%")
+        self.home_sys_lbl.setStyleSheet("color: #d8dde6; font-weight: 700; font-size: 11px;")
+        self.home_sys_lbl.setWordWrap(True)
+        qc_layout.addWidget(self.home_sys_lbl)
+
+        peaks_row = QHBoxLayout()
+        peaks_row.setSpacing(8)
+        self.home_peaks_lbl = QLabel("Picos da Sessão: CPU --°C  |  GPU --°C")
+        self.home_peaks_lbl.setStyleSheet("color: #ffaa00; font-weight: 700; font-size: 11px;")
+        peaks_row.addWidget(self.home_peaks_lbl, 1)
+
+        self.reset_peaks_btn = QPushButton("Zerar")
+        self.reset_peaks_btn.setToolTip("Reiniciar os picos, médias e tempo por modo desta sessão")
+        self.reset_peaks_btn.setFixedHeight(24)
+        self.reset_peaks_btn.setStyleSheet("padding: 2px 10px; font-size: 11px;")
+        self.reset_peaks_btn.clicked.connect(self._reset_temp_peaks)
+        peaks_row.addWidget(self.reset_peaks_btn)
+        qc_layout.addLayout(peaks_row)
+
+        self.home_avg_lbl = QLabel("Média Térmica: CPU --°C  |  GPU --°C")
+        self.home_avg_lbl.setStyleSheet("color: #9aa3b2; font-weight: 700; font-size: 11px;")
+        qc_layout.addWidget(self.home_avg_lbl)
+
+        self.home_mode_time_lbl = QLabel("Tempo por Modo: --")
+        self.home_mode_time_lbl.setStyleSheet("color: #8c95a6; font-size: 11px;")
+        self.home_mode_time_lbl.setWordWrap(True)
+        qc_layout.addWidget(self.home_mode_time_lbl)
+
+        qc_layout.addStretch()
+
+        go_curves_btn = QPushButton("CONFIGURAR CURVAS DE FAN →")
+        go_curves_btn.setProperty("class", "primaryVivid")
+        go_curves_btn.clicked.connect(lambda: self._switch_page(1))
+        qc_layout.addWidget(go_curves_btn)
+
+        go_apps_btn = QPushButton("GERENCIAR PERFIS POR APP →")
+        go_apps_btn.clicked.connect(lambda: self._switch_page(2))
+        qc_layout.addWidget(go_apps_btn)
+
+        gauges_row.addWidget(quick_card, 1)
+        layout.addLayout(gauges_row)
+
+        # Live Temperature History Graph on Home Dashboard
+        self.temp_history_widget = TemperatureHistoryWidget(self)
+        layout.addWidget(self.temp_history_widget, 1)
+
+    # --- PAGE 1: CURVAS DE FAN ---
+
+    def _init_page_curves(self):
+        layout = QVBoxLayout(self.page_curves)
+        layout.setSpacing(12)
+
+        # Top Control Row
+        top_ctrl = QHBoxLayout()
+
+        self.enable_curve_cb = QCheckBox("Ativar Curva Acústica Dinâmica")
+        self.enable_curve_cb.setStyleSheet("font-size: 14px; font-weight: 800; color: #ff2e4c;")
+        self.enable_curve_cb.setChecked(self.curve_manager.config.get("enabled", True))
+        self.enable_curve_cb.toggled.connect(self._toggle_curve_enabled)
+        top_ctrl.addWidget(self.enable_curve_cb)
+
+        top_ctrl.addStretch()
+
+        p_lbl = QLabel("PRESET ACÚSTICO:")
+        p_lbl.setStyleSheet("color: #8c95a6; font-weight: 800; font-size: 11px;")
+        top_ctrl.addWidget(p_lbl)
+
+        self.preset_combo = QComboBox()
+        presets = list(self.curve_manager.config.get("presets", {}).keys())
+        self.preset_combo.addItems(presets)
+        current_preset = self.curve_manager.config.get("selected_preset_cpu", "Silenciosa")
+        p_idx = self.preset_combo.findText(current_preset)
+        if p_idx >= 0:
+            self.preset_combo.setCurrentIndex(p_idx)
+        self.preset_combo.currentTextChanged.connect(self._on_curve_preset_changed)
+        top_ctrl.addWidget(self.preset_combo)
+
+        layout.addLayout(top_ctrl)
+
+        # Preset Info Card
+        self.preset_info_card = QFrame()
+        self.preset_info_card.setProperty("class", "nitroCard")
+        pi_layout = QHBoxLayout(self.preset_info_card)
+        pi_layout.setContentsMargins(12, 8, 12, 8)
+        self.preset_info_lbl = QLabel("")
+        self.preset_info_lbl.setStyleSheet("color: #d8dde6; font-size: 12px;")
+        self.preset_info_lbl.setWordWrap(True)
+        pi_layout.addWidget(self.preset_info_lbl, 1)
+        layout.addWidget(self.preset_info_card)
+
+        # Acoustic Options
+        opt_row = QHBoxLayout()
+        self.acoustic_smooth_cb = QCheckBox("Amortecimento Acústico Adaptativo (Anti-Pulsos)")
+        self.acoustic_smooth_cb.setToolTip(
+            "Silencioso/Normal: rampa suave (6% subida / 5% descida por passo de 1,5s) com filtro térmico contra picos curtos.\n"
+            "Gamer/Performance: aceleração rápida (22%/s) para resfriamento imediato e desaceleração suave."
+        )
+        self.acoustic_smooth_cb.setChecked(self.curve_manager.config.get("acoustic_smoothing", True))
+        self.acoustic_smooth_cb.toggled.connect(self._toggle_acoustic_smoothing)
+        opt_row.addWidget(self.acoustic_smooth_cb)
+
+        self.sync_mode_cb = QCheckBox("Alinhar curva ao modo Acer (Eco / Silencioso / Equilibrado / Desempenho)")
+        self.sync_mode_cb.setChecked(self.curve_manager.config.get("sync_with_acer_mode", True))
+        self.sync_mode_cb.toggled.connect(self._toggle_sync_with_acer_mode)
+        opt_row.addWidget(self.sync_mode_cb)
+        opt_row.addStretch()
+
+        self.auto_btn = QPushButton("Restaurar Modo Automático (BIOS)")
+        self.auto_btn.clicked.connect(self._restore_auto_fans)
+        opt_row.addWidget(self.auto_btn)
+
+        layout.addLayout(opt_row)
+
+        # Fan Curve Plot
+        self.curve_plot = FanCurvePlotWidget(self)
+        self.curve_plot.set_acoustic_cap(self.curve_manager.get_acoustic_cap())
+        initial_curve = self.curve_manager.get_curve(current_preset)
+        self.curve_plot.set_curve_points(initial_curve.points, current_preset)
+        layout.addWidget(self.curve_plot)
+
+        self._update_preset_info_text(current_preset)
+
+        # Node Cards Deck
+        cap_val = self.curve_manager.get_acoustic_cap()
+        self.nodes_group = QGroupBox(f"NÓS DE CONTROLE DA CURVA ATIVA (MÁX. {cap_val}%)")
+        ng_layout = QVBoxLayout(self.nodes_group)
+        ng_layout.setSpacing(8)
+
+        self.nodes_scroll = QScrollArea()
+        self.nodes_scroll.setWidgetResizable(True)
+        self.nodes_scroll.setMaximumHeight(165)
+
+        self.nodes_container = QWidget()
+        self.nodes_layout = QVBoxLayout(self.nodes_container)
+        self.nodes_layout.setContentsMargins(0, 0, 8, 0)
+        self.nodes_layout.setSpacing(6)
+
+        self.nodes_scroll.setWidget(self.nodes_container)
+        ng_layout.addWidget(self.nodes_scroll)
+
+        nd_btn_row = QHBoxLayout()
+        self.add_pt_btn = QPushButton("+ ADICIONAR PONTO")
+        self.add_pt_btn.setProperty("class", "cyanVivid")
+        self.add_pt_btn.clicked.connect(self._on_add_curve_point)
+        nd_btn_row.addWidget(self.add_pt_btn)
+
+        nd_btn_row.addStretch()
+
+        self.save_curve_btn = QPushButton("SALVAR EM 'PERSONALIZADO'")
+        self.save_curve_btn.setProperty("class", "primaryVivid")
+        self.save_curve_btn.clicked.connect(self._on_save_custom_curve)
+        nd_btn_row.addWidget(self.save_curve_btn)
+
+        ng_layout.addLayout(nd_btn_row)
+        layout.addWidget(self.nodes_group)
+
+        self._render_node_cards(initial_curve.points)
+
+    # --- PAGE 2: PERFIS POR APP ---
+
+    def _init_page_apps(self):
+        layout = QVBoxLayout(self.page_apps)
+        layout.setSpacing(14)
+
+        header_row = QHBoxLayout()
+        self.enable_watcher_cb = QCheckBox("Ativar Troca Automática de Modos & Curvas por Aplicativo")
+        self.enable_watcher_cb.setStyleSheet("font-size: 14px; font-weight: 800; color: #ff2e4c;")
+        self.enable_watcher_cb.setChecked(self.rule_manager.config.get("enabled", True))
+        self.enable_watcher_cb.toggled.connect(self._toggle_watcher_enabled)
+        header_row.addWidget(self.enable_watcher_cb)
+        header_row.addStretch()
+
+        self.matched_app_label = QLabel("Nenhum app monitorado em execução")
+        self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
+        header_row.addWidget(self.matched_app_label)
+        layout.addLayout(header_row)
+
+        self.app_table = QTableWidget()
+        self.app_table.setAlternatingRowColors(True)
+        self.app_table.setColumnCount(5)
+        self.app_table.setHorizontalHeaderLabels(["Ativo", "Aplicativo / Jogo", "Processo", "Modo NitroSense", "Curva Associada"])
+        self.app_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.app_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.app_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.app_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.app_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        layout.addWidget(self.app_table)
+
+        actions_row = QHBoxLayout()
+
+        self.add_app_btn = QPushButton("+ ADICIONAR APLICATIVO")
+        self.add_app_btn.setProperty("class", "primaryVivid")
+        self.add_app_btn.clicked.connect(self._on_add_app)
+        actions_row.addWidget(self.add_app_btn)
+
+        self.edit_app_btn = QPushButton("Editar Regra")
+        self.edit_app_btn.clicked.connect(self._on_edit_app)
+        actions_row.addWidget(self.edit_app_btn)
+
+        self.remove_app_btn = QPushButton("Remover Regra")
+        self.remove_app_btn.setProperty("class", "delBtn")
+        self.remove_app_btn.clicked.connect(self._on_remove_app)
+        actions_row.addWidget(self.remove_app_btn)
+
+        actions_row.addStretch()
+
+        self.test_app_btn = QPushButton("Testar Regra Selecionada")
+        self.test_app_btn.clicked.connect(self._on_test_rule)
+        actions_row.addWidget(self.test_app_btn)
+
+        layout.addLayout(actions_row)
+        self._load_app_table()
+
+    # --- PAGE 3: RECURSOS ACER NITROSENSE ---
+
+    def _init_page_acer(self):
+        layout = QVBoxLayout(self.page_acer)
+        layout.setSpacing(14)
+
+        feats = self.hardware.get_nitro_features()
+
+        # Battery Health & Calibration Group
+        bat_group = QGroupBox("GERENCIAMENTO E SAÚDE DA BATERIA")
+        bg_layout = QVBoxLayout(bat_group)
+        bg_layout.setSpacing(12)
+
+        self.bat_limiter_cb = QCheckBox("Limite de Carga da Bateria (80%) — Protege a vida útil da bateria")
+        self.bat_limiter_cb.setChecked(feats.get("battery_limiter", False))
+        self.bat_limiter_cb.setEnabled(feats.get("has_battery_limiter", False))
+        self.bat_limiter_cb.toggled.connect(self._on_bat_limiter_toggled)
+        bg_layout.addWidget(self.bat_limiter_cb)
+
+        lim_desc = QLabel("Recomendado se você usa o notebook na tomada a maior parte do tempo. Interrompe a carga em 80% para evitar desgaste prematuro das células.")
+        lim_desc.setStyleSheet("color: #8c95a6; font-size: 11px; margin-left: 28px;")
+        lim_desc.setWordWrap(True)
+        bg_layout.addWidget(lim_desc)
+
+        self.bat_calibration_cb = QCheckBox("Calibração de Bateria Acer (Ciclo completo de descarga/recarga)")
+        self.bat_calibration_cb.setChecked(feats.get("battery_calibration", False))
+        self.bat_calibration_cb.setEnabled(feats.get("has_battery_calibration", False))
+        self.bat_calibration_cb.toggled.connect(self._on_bat_calibration_toggled)
+        bg_layout.addWidget(self.bat_calibration_cb)
+
+        cal_desc = QLabel("Mantenha o carregador conectado ao ativar. O notebook descarregará e recarregará a bateria para recalibrar a leitura de porcentagem.")
+        cal_desc.setStyleSheet("color: #8c95a6; font-size: 11px; margin-left: 28px;")
+        cal_desc.setWordWrap(True)
+        bg_layout.addWidget(cal_desc)
+
+        layout.addWidget(bat_group)
+
+        # Power-Off USB Charging & Keyboard Backlight Group
+        hw_group = QGroupBox("CARREGAMENTO USB & ILUMINAÇÃO DO TECLADO")
+        hg_layout = QVBoxLayout(hw_group)
+        hg_layout.setSpacing(12)
+
+        usb_row = QHBoxLayout()
+        usb_lbl = QLabel("Carregamento USB com Notebook Desligado (Power-Off USB Charging):")
+        usb_lbl.setStyleSheet("font-weight: 700; color: #e0e4ec;")
+        usb_row.addWidget(usb_lbl)
+        usb_row.addStretch()
+
+        self.usb_charging_combo = QComboBox()
+        self.usb_charging_combo.addItem("Desativado (0%)", 0)
+        self.usb_charging_combo.addItem("Ativo até 10% de bateria", 10)
+        self.usb_charging_combo.addItem("Ativo até 20% de bateria", 20)
+        self.usb_charging_combo.addItem("Ativo até 30% de bateria", 30)
+        curr_usb = feats.get("usb_charging", 0)
+        usb_idx = self.usb_charging_combo.findData(curr_usb)
+        if usb_idx >= 0:
+            self.usb_charging_combo.setCurrentIndex(usb_idx)
+        self.usb_charging_combo.setEnabled(feats.get("has_usb_charging", False))
+        self.usb_charging_combo.currentIndexChanged.connect(self._on_usb_charging_changed)
+        usb_row.addWidget(self.usb_charging_combo)
+        hg_layout.addLayout(usb_row)
+
+        self.kbd_timeout_cb = QCheckBox("Desligar luz de fundo do teclado automaticamente após 30 segundos sem uso")
+        self.kbd_timeout_cb.setChecked(feats.get("backlight_timeout", False))
+        self.kbd_timeout_cb.setEnabled(feats.get("has_backlight_timeout", False))
+        self.kbd_timeout_cb.toggled.connect(self._on_kbd_timeout_toggled)
+        hg_layout.addWidget(self.kbd_timeout_cb)
+
+        layout.addWidget(hw_group)
+
+        # Driver & Hardware Summary Card
+        drv_group = QGroupBox("INFORMAÇÕES DO MÓDULO ACER NITROSENSE")
+        dv_layout = QVBoxLayout(drv_group)
+        self.driver_ver_lbl = QLabel(
+            f"Driver Linuwu-Sense / Acer-WMI versão: {feats.get('driver_version', 'N/A')}"
+        )
+        self.driver_ver_lbl.setStyleSheet("color: #00c8ff; font-weight: 700;")
+        dv_layout.addWidget(self.driver_ver_lbl)
+        layout.addWidget(drv_group)
+
+        layout.addStretch()
+
+    # --- PAGE 4: SISTEMA & INTEGRAÇÃO ---
+
+    def _init_page_settings(self):
+        # ── Outer: page_settings holds only the scroll area ──────────────────
+        outer = QVBoxLayout(self.page_settings)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(6, 6, 14, 20)
+        layout.setSpacing(16)
+
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+        # ── Helper: uniform inner margins for every group ─────────────────────
+        def _group_layout(grp: QGroupBox, spacing: int = 10) -> QVBoxLayout:
+            gl = QVBoxLayout(grp)
+            gl.setContentsMargins(16, 8, 16, 14)
+            gl.setSpacing(spacing)
+            return gl
+
+        # ── 1. OS Power Profile ───────────────────────────────────────────────
+        os_power_group = QGroupBox("CONTROLE DE PERFIL DE ENERGIA DO SISTEMA")
+        op_layout = _group_layout(os_power_group, 10)
+        op_sub = QLabel(
+            "Por padrão, o DAMX não altera os perfis de energia/desempenho do Linux "
+            "(power-profiles-daemon, EPP, Turbo Boost) — deixando o gerenciamento de "
+            "energia inteiramente nas mãos do usuário.\n"
+            "Habilite abaixo apenas se quiser que o app controle essas configurações automaticamente."
+        )
+        op_sub.setStyleSheet("color: #8c95a6;")
+        op_sub.setWordWrap(True)
+        op_layout.addWidget(op_sub)
+
+        self.manage_os_power_cb = QCheckBox(
+            "Permitir que o DAMX gerencie o perfil de energia do Linux (EPP, Turbo Boost, power-profiles-daemon)"
+        )
+        self.manage_os_power_cb.setToolTip(
+            "Quando desmarcado (padrão), o DAMX controla apenas as ventoinhas via curva acústica e NÃO toca\n"
+            "nos perfis de energia do Linux (powerprofilesctl, EPP, Turbo Boost, platform_profile).\n"
+            "O usuário pode continuar usando o KDE Power Management, TLP, auto-cpufreq, GNOME Power, etc."
+        )
+        self.manage_os_power_cb.setChecked(self.curve_manager.config.get("manage_os_power_profile", False))
+        self.manage_os_power_cb.toggled.connect(self._on_manage_os_power_toggled)
+        op_layout.addWidget(self.manage_os_power_cb)
+        layout.addWidget(os_power_group)
+
+        # ── 2. Global performance mode ────────────────────────────────────────
+        prof_group = QGroupBox("MODO DE DESEMPENHO GLOBAL DO NOTEBOOK")
+        pg_layout = _group_layout(prof_group, 10)
+        pg_sub = QLabel("Selecione o modo padrão da plataforma quando nenhum aplicativo monitorado estiver aberto:")
+        pg_sub.setStyleSheet("color: #8c95a6;")
+        pg_sub.setWordWrap(True)
+        pg_layout.addWidget(pg_sub)
+
+        self.prof_btn_group = QButtonGroup(self)
+        prof_row = QHBoxLayout()
+        prof_row.setSpacing(16)
+        self.radio_buttons: Dict[str, QRadioButton] = {}
+
+        available = self.hardware.get_available_profiles()
+        current = self.hardware.get_current_profile()
+
+        for prof in available:
+            rb = QRadioButton(prof.capitalize())
+            if prof == current:
+                rb.setChecked(True)
+            self.prof_btn_group.addButton(rb)
+            rb.toggled.connect(lambda chk, p=prof: self._on_global_profile_selected(chk, p))
+            self.radio_buttons[prof] = rb
+            prof_row.addWidget(rb)
+        prof_row.addStretch()
+        pg_layout.addLayout(prof_row)
+        layout.addWidget(prof_group)
+
+        # ── 3. Auto-power (AC / Battery) ─────────────────────────────────────
+        power_group = QGroupBox("ENERGIA AUTOMÁTICA (TOMADA VS. BATERIA)")
+        pw_layout = _group_layout(power_group, 10)
+
+        # Groups gated by manage_os_power_profile
+        self._os_power_controlled_groups: List[QWidget] = [prof_group, power_group]
+        manage = self.curve_manager.config.get("manage_os_power_profile", False)
+        prof_group.setEnabled(manage)
+        power_group.setEnabled(manage)
+
+        self.auto_power_cb = QCheckBox("Alternar modo automaticamente ao conectar/desconectar o carregador")
+        self.auto_power_cb.setChecked(self.curve_manager.config.get("auto_power_switch", False))
+        self.auto_power_cb.toggled.connect(self._on_power_settings_changed)
+        pw_layout.addWidget(self.auto_power_cb)
+
+        pw_row1 = QHBoxLayout()
+        pw_row1.setSpacing(14)
+        ac_lbl = QLabel("Na Tomada (AC):")
+        ac_lbl.setStyleSheet("color: #8c95a6; font-weight: 700;")
+        pw_row1.addWidget(ac_lbl)
+
+        self.ac_profile_combo = QComboBox()
+        self.ac_profile_combo.addItems(available)
+        saved_ac = self.curve_manager.config.get("ac_profile", "balanced")
+        if saved_ac in available:
+            self.ac_profile_combo.setCurrentText(saved_ac)
+        self.ac_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
+        pw_row1.addWidget(self.ac_profile_combo, 1)
+
+        bat_lbl = QLabel("Na Bateria:")
+        bat_lbl.setStyleSheet("color: #8c95a6; font-weight: 700;")
+        pw_row1.addWidget(bat_lbl)
+
+        self.bat_profile_combo = QComboBox()
+        self.bat_profile_combo.addItems(available)
+        saved_bat = self.curve_manager.config.get("battery_profile", "quiet")
+        if saved_bat in available:
+            self.bat_profile_combo.setCurrentText(saved_bat)
+        self.bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
+        pw_row1.addWidget(self.bat_profile_combo, 1)
+        pw_layout.addLayout(pw_row1)
+
+        pw_row2 = QHBoxLayout()
+        pw_row2.setSpacing(14)
+        self.low_bat_switch_cb = QCheckBox("Quando a bateria atingir ≤")
+        self.low_bat_switch_cb.setChecked(self.curve_manager.config.get("low_battery_switch", True))
+        self.low_bat_switch_cb.toggled.connect(self._on_power_settings_changed)
+        pw_row2.addWidget(self.low_bat_switch_cb)
+
+        self.low_bat_thresh_spin = QSpinBox()
+        self.low_bat_thresh_spin.setRange(5, 80)
+        self.low_bat_thresh_spin.setValue(int(self.curve_manager.config.get("low_battery_threshold", 25)))
+        self.low_bat_thresh_spin.setSuffix(" %")
+        self.low_bat_thresh_spin.setFixedWidth(90)
+        self.low_bat_thresh_spin.valueChanged.connect(self._on_power_settings_changed)
+        pw_row2.addWidget(self.low_bat_thresh_spin)
+
+        arrow_lbl = QLabel("mudar para:")
+        arrow_lbl.setStyleSheet("color: #8c95a6; font-weight: 700;")
+        pw_row2.addWidget(arrow_lbl)
+
+        self.low_bat_profile_combo = QComboBox()
+        self.low_bat_profile_combo.addItems(available)
+        saved_low_bat = self.curve_manager.config.get("low_battery_profile", "low-power")
+        if saved_low_bat in available:
+            self.low_bat_profile_combo.setCurrentText(saved_low_bat)
+        self.low_bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
+        pw_row2.addWidget(self.low_bat_profile_combo, 1)
+        pw_layout.addLayout(pw_row2)
+
+        layout.addWidget(power_group)
+
+        # ── 4. Acoustic cap ───────────────────────────────────────────────────
+        cap_group = QGroupBox("TETO ACÚSTICO DAS VENTOINHAS (80% – 100%)")
+        cg_layout = _group_layout(cap_group, 10)
+        cg_sub = QLabel(
+            "Defina o limite máximo de rotação das ventoinhas nas curvas "
+            "(mínimo 80% para segurança térmica, máximo 100% para fluxo total):"
+        )
+        cg_sub.setStyleSheet("color: #8c95a6;")
+        cg_sub.setWordWrap(True)
+        cg_layout.addWidget(cg_sub)
+
+        cap_row = QHBoxLayout()
+        cap_row.setSpacing(14)
+
+        current_cap = self.curve_manager.get_acoustic_cap()
+        self.acoustic_cap_slider = QSlider(Qt.Orientation.Horizontal)
+        self.acoustic_cap_slider.setRange(80, 100)
+        self.acoustic_cap_slider.setValue(current_cap)
+        self.acoustic_cap_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
+        self.acoustic_cap_slider.setTickInterval(5)
+        self.acoustic_cap_slider.valueChanged.connect(self._on_acoustic_cap_changed)
+        cap_row.addWidget(self.acoustic_cap_slider, 1)
+
+        self.acoustic_cap_spin = QSpinBox()
+        self.acoustic_cap_spin.setRange(80, 100)
+        self.acoustic_cap_spin.setValue(current_cap)
+        self.acoustic_cap_spin.setSuffix(" %")
+        self.acoustic_cap_spin.setFixedWidth(90)
+        self.acoustic_cap_spin.valueChanged.connect(self._on_acoustic_cap_changed)
+        cap_row.addWidget(self.acoustic_cap_spin)
+
+        cg_layout.addLayout(cap_row)
+        layout.addWidget(cap_group)
+
+        # ── 5. Eco & Post-game Cooldown ───────────────────────────────────────
+        eco_cooldown_group = QGroupBox("ECO (CPU) E RESFRIAMENTO PÓS-JOGO")
+        ec_layout = _group_layout(eco_cooldown_group, 12)
+
+        cd_row = QHBoxLayout()
+        cd_row.setSpacing(12)
+        self.postgame_cb = QCheckBox("Resfriamento pós-jogo ao fechar app:")
+        self.postgame_cb.setChecked(self.curve_manager.config.get("postgame_cooldown_enabled", True))
+        self.postgame_cb.toggled.connect(self._on_eco_cooldown_settings_changed)
+        cd_row.addWidget(self.postgame_cb)
+
+        self.postgame_secs_spin = QSpinBox()
+        self.postgame_secs_spin.setRange(10, 120)
+        self.postgame_secs_spin.setValue(int(self.curve_manager.config.get("postgame_cooldown_seconds", 45)))
+        self.postgame_secs_spin.setSuffix(" s")
+        self.postgame_secs_spin.setFixedWidth(85)
+        self.postgame_secs_spin.valueChanged.connect(self._on_eco_cooldown_settings_changed)
+        cd_row.addWidget(self.postgame_secs_spin)
+
+        cd_temp_lbl = QLabel("ou até <")
+        cd_temp_lbl.setStyleSheet("color: #8c95a6;")
+        cd_row.addWidget(cd_temp_lbl)
+
+        self.postgame_temp_spin = QSpinBox()
+        self.postgame_temp_spin.setRange(45, 85)
+        self.postgame_temp_spin.setValue(int(self.curve_manager.config.get("postgame_cooldown_max_temp", 60)))
+        self.postgame_temp_spin.setSuffix(" °C")
+        self.postgame_temp_spin.setFixedWidth(88)
+        self.postgame_temp_spin.valueChanged.connect(self._on_eco_cooldown_settings_changed)
+        cd_row.addWidget(self.postgame_temp_spin)
+
+        cd_fan_lbl = QLabel("Fan:")
+        cd_fan_lbl.setStyleSheet("color: #8c95a6;")
+        cd_row.addWidget(cd_fan_lbl)
+
+        self.postgame_fan_spin = QSpinBox()
+        self.postgame_fan_spin.setRange(25, 80)
+        self.postgame_fan_spin.setValue(int(self.curve_manager.config.get("postgame_cooldown_fan_pct", 45)))
+        self.postgame_fan_spin.setSuffix(" %")
+        self.postgame_fan_spin.setFixedWidth(82)
+        self.postgame_fan_spin.valueChanged.connect(self._on_eco_cooldown_settings_changed)
+        cd_row.addWidget(self.postgame_fan_spin)
+        cd_row.addStretch()
+        ec_layout.addLayout(cd_row)
+
+        cpu_state = self.hardware.get_cpu_power_state()
+        eco_row = QHBoxLayout()
+        eco_row.setSpacing(14)
+        self.eco_turbo_off_cb = QCheckBox("Desativar Turbo Boost no modo Eco")
+        self.eco_turbo_off_cb.setChecked(self.curve_manager.config.get("eco_cpu_turbo_off", True))
+        self.eco_turbo_off_cb.setEnabled(cpu_state.get("has_turbo_ctrl", False))
+        self.eco_turbo_off_cb.toggled.connect(self._on_eco_cooldown_settings_changed)
+        eco_row.addWidget(self.eco_turbo_off_cb)
+
+        epp_lbl = QLabel("EPP no Eco:")
+        epp_lbl.setStyleSheet("color: #8c95a6; font-weight: 700;")
+        eco_row.addWidget(epp_lbl)
+
+        self.eco_epp_combo = QComboBox()
+        self.eco_epp_combo.addItems(["power", "balance_power", "balance_performance", "performance"])
+        saved_epp = self.curve_manager.config.get("eco_cpu_epp", "power")
+        if self.eco_epp_combo.findText(saved_epp) >= 0:
+            self.eco_epp_combo.setCurrentText(saved_epp)
+        self.eco_epp_combo.setEnabled(cpu_state.get("has_epp", False))
+        self.eco_epp_combo.currentTextChanged.connect(self._on_eco_cooldown_settings_changed)
+        eco_row.addWidget(self.eco_epp_combo)
+        eco_row.addStretch()
+        ec_layout.addLayout(eco_row)
+
+        layout.addWidget(eco_cooldown_group)
+
+        # ── 6. DAMX Daemon status ─────────────────────────────────────────────
+        damx_group = QGroupBox("INTEGRAÇÃO COM O HARDWARE ACER / DAMX")
+        dg_layout = _group_layout(damx_group, 8)
+        self.damx_status_lbl = QLabel("Verificando comunicação com DAMX-Daemon...")
+        self.damx_status_lbl.setStyleSheet("color: #00c8ff; font-weight: 700;")
+        dg_layout.addWidget(self.damx_status_lbl)
+        layout.addWidget(damx_group)
+
+        # ── 7. Autostart & tray ───────────────────────────────────────────────
+        auto_group = QGroupBox("INICIALIZAÇÃO AUTOMÁTICA, SEGUNDO PLANO & MENU")
+        ag_layout = _group_layout(auto_group, 10)
+
+        self.autostart_cb = QCheckBox("Iniciar DAMX NitroSense automaticamente ao ligar o computador")
+        self.autostart_cb.setChecked(self._is_autostart_enabled())
+        self.autostart_cb.toggled.connect(self._toggle_autostart)
+        ag_layout.addWidget(self.autostart_cb)
+
+        self.start_minimized_cb = QCheckBox("Iniciar minimizado em segundo plano (bandeja do sistema) ao ligar")
+        self.start_minimized_cb.setChecked(self.curve_manager.config.get("start_minimized", True))
+        self.start_minimized_cb.toggled.connect(self._toggle_start_minimized)
+        ag_layout.addWidget(self.start_minimized_cb)
+
+        self.minimize_to_tray_cb = QCheckBox("Manter funcionando em segundo plano (bandeja) ao fechar a janela")
+        self.minimize_to_tray_cb.setChecked(self.curve_manager.config.get("minimize_to_tray", True))
+        self.minimize_to_tray_cb.toggled.connect(self._toggle_minimize_to_tray)
+        ag_layout.addWidget(self.minimize_to_tray_cb)
+
+        btn_sys_row = QHBoxLayout()
+        btn_sys_row.setSpacing(10)
+        self.reinstall_menu_btn = QPushButton("Atualizar / Reinstalar Atalho no Menu de Aplicativos")
+        self.reinstall_menu_btn.clicked.connect(self._reinstall_menu_entry)
+        btn_sys_row.addWidget(self.reinstall_menu_btn)
+
+        self.install_widget_btn = QPushButton("Instalar Widget no Painel do KDE Plasma")
+        self.install_widget_btn.setProperty("class", "cyanVivid")
+        self.install_widget_btn.clicked.connect(self._install_plasma_widget)
+        btn_sys_row.addWidget(self.install_widget_btn)
+
+        self.quit_app_btn = QPushButton("Encerrar Completamente")
+        self.quit_app_btn.setProperty("class", "delBtn")
+        self.quit_app_btn.clicked.connect(self._quit_app)
+        btn_sys_row.addWidget(self.quit_app_btn)
+        ag_layout.addLayout(btn_sys_row)
+
+        layout.addWidget(auto_group)
+        layout.addStretch()
+
+    # --- Curve Node Cards Management ---
+
+    def _render_node_cards(self, points: List[Tuple[int, int]]):
+        for card in self.node_cards:
+            self.nodes_layout.removeWidget(card)
+            card.deleteLater()
+        self.node_cards.clear()
+
+        cap_val = self.curve_manager.get_acoustic_cap()
+        for idx, (temp, speed) in enumerate(points):
+            card = PointNodeCard(idx, temp, speed, max_speed=cap_val, parent=self.nodes_container)
+            card.point_changed.connect(self._on_node_cards_modified)
+            card.point_deleted.connect(self._on_node_card_deleted)
+            self.nodes_layout.addWidget(card)
+            self.node_cards.append(card)
+
+    def _on_node_cards_modified(self):
+        pts = sorted([card.get_point() for card in self.node_cards], key=lambda p: p[0])
+        self.curve_plot.set_curve_points(pts)
+
+    def _on_node_card_deleted(self, target_card: PointNodeCard):
+        if len(self.node_cards) <= 2:
+            QMessageBox.warning(self, "Aviso", "A curva deve ter pelo menos 2 pontos de temperatura para controle térmico.")
+            return
+
+        self.nodes_layout.removeWidget(target_card)
+        self.node_cards.remove(target_card)
+        target_card.deleteLater()
+
+        for idx, card in enumerate(self.node_cards):
+            card.update_index(idx)
+        self._on_node_cards_modified()
+
+    def _on_add_curve_point(self):
+        curr_pts = [card.get_point() for card in self.node_cards]
+        cap_val = self.curve_manager.get_acoustic_cap()
+        new_t = 60 if not curr_pts else min(95, curr_pts[-1][0] + 5)
+        new_s = 60 if not curr_pts else min(cap_val, curr_pts[-1][1] + 10)
+        curr_pts.append((new_t, new_s))
+        curr_pts = sorted(curr_pts, key=lambda p: p[0])
+
+        self.curve_plot.set_curve_points(curr_pts)
+        self._render_node_cards(curr_pts)
+
+    def _on_save_custom_curve(self):
+        pts = sorted([card.get_point() for card in self.node_cards], key=lambda p: p[0])
+        self.curve_manager.set_curve_points("Personalizado", pts)
+        idx = self.preset_combo.findText("Personalizado")
+        if idx >= 0:
+            self.preset_combo.setCurrentIndex(idx)
+        QMessageBox.information(self, "Curva Salva", "Os pontos da curva foram salvos com sucesso no perfil 'Personalizado'!")
+
+    def _on_curve_preset_changed(self, preset_name: str):
+        self.curve_manager.config["selected_preset_cpu"] = preset_name
+        self.curve_manager.config["selected_preset_gpu"] = preset_name
+        self.curve_manager.save_config()
+
+        curve = self.curve_manager.get_curve(preset_name)
+        self.curve_plot.set_curve_points(curve.points, preset_name)
+        self._render_node_cards(curve.points)
+        self._update_preset_info_text(preset_name)
+
+    # --- Handlers ---
+
+    def _sync_curve_ui_to_profile(self, profile: str):
+        """Align active fan curve preset and UI widgets when the Acer platform mode changes."""
+        synced = self.curve_manager.sync_preset_with_profile(profile)
+        if synced and self.preset_combo.currentText() != synced:
+            self.preset_combo.blockSignals(True)
+            self.preset_combo.setCurrentText(synced)
+            self.preset_combo.blockSignals(False)
+            curve = self.curve_manager.get_curve(synced)
+            self.curve_plot.set_curve_points(curve.points, synced)
+            self._render_node_cards(curve.points)
+            self._update_preset_info_text(synced)
+
+    def _apply_fan_curve_for_mode(self, profile: str):
+        """Select the fan curve matching a mode without altering Linux's power/performance profile."""
+        target_curve = PROFILE_CURVE_MAP.get((profile or "").strip().lower(), "Normal")
+        if self.sync_mode_cb.isChecked():
+            self.sync_mode_cb.setChecked(False)
+        if self.preset_combo.findText(target_curve) >= 0:
+            self.preset_combo.setCurrentText(target_curve)
+
+    def _on_header_mode_clicked(self, profile: str):
+        self._power_manual_override = True
+        self._power_enforce_until = 0.0
+        if not self.curve_manager.config.get("manage_os_power_profile", False):
+            self._apply_fan_curve_for_mode(profile)
+        ok, msg = self.hardware.set_thermal_profile(profile)
+        if ok:
+            if self.curve_manager.config.get("manage_os_power_profile", False):
+                self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
+            self.status_label.setText(f"MODO: {profile.upper()}")
+            if profile in self.radio_buttons:
+                self.radio_buttons[profile].blockSignals(True)
+                self.radio_buttons[profile].setChecked(True)
+                self.radio_buttons[profile].blockSignals(False)
+            self._sync_curve_ui_to_profile(profile)
+        else:
+            QMessageBox.warning(self, "Erro ao mudar modo", msg)
+
+    def _toggle_curve_enabled(self, enabled: bool):
+        self.curve_manager.config["enabled"] = enabled
+        self.curve_manager.save_config()
+        if enabled:
+            self.curve_worker.start()
+        else:
+            self.curve_worker.stop()
+            self.hardware.set_fan_speed(0, 0)
+
+    def _toggle_acoustic_smoothing(self, enabled: bool):
+        self.curve_manager.config["acoustic_smoothing"] = enabled
+        self.curve_manager.save_config()
+
+    def _toggle_sync_with_acer_mode(self, enabled: bool):
+        self.curve_manager.config["sync_with_acer_mode"] = enabled
+        self.curve_manager.save_config()
+        if enabled:
+            self._sync_curve_ui_to_profile(self.hardware.get_current_profile())
+
+    def _restore_auto_fans(self):
+        self.enable_curve_cb.setChecked(False)
+        self.hardware.set_fan_speed(0, 0)
+        QMessageBox.information(self, "Modo Automático", "Velocidade das fans restaurada para o controle automático da BIOS/DAMX.")
+
+    def _on_acoustic_cap_changed(self, value: int):
+        cap = self.curve_manager.set_acoustic_cap(value)
+
+        if self.acoustic_cap_slider.value() != cap:
+            self.acoustic_cap_slider.blockSignals(True)
+            self.acoustic_cap_slider.setValue(cap)
+            self.acoustic_cap_slider.blockSignals(False)
+        if self.acoustic_cap_spin.value() != cap:
+            self.acoustic_cap_spin.blockSignals(True)
+            self.acoustic_cap_spin.setValue(cap)
+            self.acoustic_cap_spin.blockSignals(False)
+
+        self.home_cap_lbl.setText(f"Teto Acústico: Máximo {cap}% RPM")
+        self.nodes_group.setTitle(f"NÓS DE CONTROLE DA CURVA ATIVA (MÁX. {cap}%)")
+        self.curve_plot.set_acoustic_cap(cap)
+
+        active_preset = self.preset_combo.currentText()
+        if active_preset == "Personalizado":
+            for card in self.node_cards:
+                card.set_max_speed(cap)
+            self._on_node_cards_modified()
+        else:
+            curve = self.curve_manager.get_curve(active_preset)
+            self.curve_plot.set_curve_points(curve.points, active_preset)
+            self._render_node_cards(curve.points)
+
+        self._update_preset_info_text(active_preset)
+
+    def _update_preset_info_text(self, preset_name: str):
+        cap_val = self.curve_manager.get_acoustic_cap()
+        descriptions = {
+            "Eco": "<b>Modo Eco (Economia de Energia):</b> Mantém as ventoinhas desligadas ou em rotação mínima (0–12% até 55°C), reduzindo o consumo da bateria e atuando apenas quando a temperatura sobe.",
+            "Silenciosa": "<b>Modo Silencioso (Quiet):</b> Fluxo laminar inaudível em tarefas leves (18–22% até 58°C) com rampa ultra-suave contra picos curtos, dissipando o calor com alta eficiência.",
+            "Normal": "<b>Modo Normal (Equilibrado):</b> Rotação constante e discreta (20–22% até 60°C, 32% em 70°C) sem picos bruscos, ideal para uso diário, trabalho e estudos.",
+            "Desempenho": f"<b>Modo Desempenho (Stealth Gaming):</b> Base contínua imperceptível (~28–32%) com aceleração rápida sob carga para evitar aquecimento, adaptando-se até o teto configurado de {cap_val}%.",
+            "Turbo": f"<b>Modo Turbo (Máxima Refrigeração):</b> Fluxo de ar firme (~55–58% base) com resposta imediata de até {cap_val}% para sessões intensas de jogos e renderização.",
+            "Personalizado": f"<b>Curva Personalizada:</b> Defina seus próprios pontos de temperatura e velocidade livremente (limitado a {cap_val}% máx)."
+        }
+        desc = descriptions.get(preset_name, "Curva de ventoinha com amortecimento acústico.")
+        self.preset_info_lbl.setText(desc)
+        self.home_preset_lbl.setText(f"Curva Ativa: {preset_name}")
+        self.sidebar_curve_lbl.setText(f"Curva: {preset_name}")
+
+    def _on_global_profile_selected(self, checked, profile):
+        if checked:
+            self._power_manual_override = True
+            self._power_enforce_until = 0.0
+            if not self.curve_manager.config.get("manage_os_power_profile", False):
+                self._apply_fan_curve_for_mode(profile)
+            ok, msg = self.hardware.set_thermal_profile(profile)
+            if ok:
+                if self.curve_manager.config.get("manage_os_power_profile", False):
+                    self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
+                self.status_label.setText(f"MODO: {profile.upper()}")
+                if profile in self.mode_buttons:
+                    self.mode_buttons[profile].setChecked(True)
+                self._sync_curve_ui_to_profile(profile)
+            else:
+                QMessageBox.warning(self, "Erro ao mudar perfil", msg)
+
+    def _on_bat_limiter_toggled(self, checked: bool):
+        ok, msg = self.hardware.set_battery_limiter(checked)
+        if not ok:
+            self.bat_limiter_cb.blockSignals(True)
+            self.bat_limiter_cb.setChecked(not checked)
+            self.bat_limiter_cb.blockSignals(False)
+            QMessageBox.warning(self, "Erro", msg)
+
+    def _on_bat_calibration_toggled(self, checked: bool):
+        ok, msg = self.hardware.set_battery_calibration(checked)
+        if not ok:
+            self.bat_calibration_cb.blockSignals(True)
+            self.bat_calibration_cb.setChecked(not checked)
+            self.bat_calibration_cb.blockSignals(False)
+            QMessageBox.warning(self, "Erro", msg)
+
+    def _on_usb_charging_changed(self, index: int):
+        val = self.usb_charging_combo.currentData()
+        if val is None:
+            return
+        ok, msg = self.hardware.set_usb_charging(int(val))
+        if not ok:
+            QMessageBox.warning(self, "Erro", msg)
+
+    def _on_kbd_timeout_toggled(self, checked: bool):
+        ok, msg = self.hardware.set_backlight_timeout(checked)
+        if not ok:
+            self.kbd_timeout_cb.blockSignals(True)
+            self.kbd_timeout_cb.setChecked(not checked)
+            self.kbd_timeout_cb.blockSignals(False)
+            QMessageBox.warning(self, "Erro", msg)
+
+    def _refresh_metrics(self):
+        curr_prof = self.hardware.get_current_profile()
+        self.status_label.setText(f"MODO: {curr_prof.upper()}")
+
+        if curr_prof in self.mode_buttons and not self.mode_buttons[curr_prof].isChecked():
+            self.mode_buttons[curr_prof].setChecked(True)
+
+        bat = self.hardware.get_battery_info()
+        on_ac = bat.get("on_ac", True)
+        bat_pct = bat.get("capacity", 100)
+        self.power_badge.setText(f"⚡ {bat_pct}% AC" if on_ac else f"🔋 {bat_pct}%")
+
+        self._evaluate_power_auto_switch(on_ac, bat_pct)
+        curr_prof = self.hardware.get_current_profile()
+        self.status_label.setText(f"MODO: {curr_prof.upper()}")
+
+        sys_usage = self.hardware.get_system_usage()
+        self.home_sys_lbl.setText(
+            f"CPU: {sys_usage['cpu_pct']:.0f}%  |  RAM: {sys_usage['ram_pct']:.0f}%  |  Bateria: {bat_pct}% ({bat.get('status', '')})"
+        )
+
+        fans = self.hardware.get_fan_speeds()
+        temps = self.hardware.get_temperatures()
+
+        cpu_t = temps.get('cpu', 0.0)
+        gpu_t = temps.get('gpu', 0.0)
+
+        if cpu_t > 0:
+            self.peak_cpu_temp = max(self.peak_cpu_temp, cpu_t)
+        if gpu_t > 0:
+            self.peak_gpu_temp = max(self.peak_gpu_temp, gpu_t)
+        p_cpu_str = f"{self.peak_cpu_temp:.0f}°C" if self.peak_cpu_temp > 0 else "--°C"
+        p_gpu_str = f"{self.peak_gpu_temp:.0f}°C" if self.peak_gpu_temp > 0 else "--°C"
+        self.home_peaks_lbl.setText(f"Picos da Sessão: CPU {p_cpu_str}  |  GPU {p_gpu_str}")
+
+        now_ts = time.monotonic()
+        dt = max(0.0, min(10.0, now_ts - self._last_stats_ts))
+        self._last_stats_ts = now_ts
+        self.session_mode_seconds[curr_prof] = self.session_mode_seconds.get(curr_prof, 0.0) + dt
+
+        if cpu_t > 0 or gpu_t > 0:
+            self._cpu_temp_sum += cpu_t
+            self._gpu_temp_sum += gpu_t
+            self._temp_samples += 1
+
+        if self._temp_samples > 0:
+            avg_cpu = self._cpu_temp_sum / self._temp_samples
+            avg_gpu = self._gpu_temp_sum / self._temp_samples
+            self.home_avg_lbl.setText(f"Média Térmica: CPU {avg_cpu:.1f}°C  |  GPU {avg_gpu:.1f}°C")
+
+        self.home_mode_time_lbl.setText(self._format_mode_times())
+
+        self.cpu_gauge.set_metrics(cpu_t, fans.get('cpu_rpm', 0), fans.get('cpu_pct', 0))
+        self.gpu_gauge.set_metrics(gpu_t, fans.get('gpu_rpm', 0), fans.get('gpu_pct', 0))
+
+        self.curve_plot.set_current_temps(cpu_t, gpu_t)
+        self.temp_history_widget.add_sample(cpu_t, gpu_t)
+
+        active_preset = self.curve_manager.config.get("selected_preset_cpu", "")
+        if self.curve_manager.config.get("sync_with_acer_mode", True) and not self.curve_worker.override_preset_name:
+            self._sync_curve_ui_to_profile(curr_prof)
+            active_preset = self.curve_manager.config.get("selected_preset_cpu", active_preset)
+        self.home_preset_lbl.setText(f"Curva Ativa: {active_preset}")
+        self.sidebar_curve_lbl.setText(f"Curva: {active_preset}")
+
+        self._write_live_status(curr_prof, active_preset, cpu_t, gpu_t, fans, on_ac, bat_pct)
+
+        if self.hardware.is_damx_daemon_active():
+            self.damx_status_lbl.setText("✓ DAMX-Daemon Oficial detectado e sincronizado via /var/run/DAMX.sock")
+            self.damx_status_lbl.setStyleSheet("color: #00c8ff; font-weight: 700;")
+        elif os.path.exists(self.hardware.nitro_sense_dir):
+            self.damx_status_lbl.setText("✓ Driver Linuwu-Sense ativo diretamente (Modo WMI Completo)")
+            self.damx_status_lbl.setStyleSheet("color: #00e676; font-weight: 700;")
+        elif self.hardware.is_linuwu_driver_active():
+            self.damx_status_lbl.setText("✓ Driver oficial acer_wmi (predator_v4) ativo — Perfis EC, Temps e RPM ativos")
+            self.damx_status_lbl.setStyleSheet("color: #00e676; font-weight: 700;")
+        else:
+            self.damx_status_lbl.setText("⚠ Modo CPU/Software ativo (driver Linuwu-Sense ausente — controle de fans indisponível neste kernel)")
+            self.damx_status_lbl.setStyleSheet("color: #ffb300; font-weight: 700;")
+
+    def _on_app_state_changed(self, active_rule):
+        self._active_app_rule = active_rule
+        if active_rule:
+            app_name = active_rule.get("name")
+            prof = active_rule.get("profile")
+            curv = active_rule.get("fan_curve", "Padrão do Sistema")
+            txt = f"● Ativo: {app_name} | Modo: {prof} | Curva: {curv}"
+            self.matched_app_label.setText(txt)
+            self.matched_app_label.setStyleSheet("color: #ff2e4c; font-weight: 800;")
+            self.home_app_lbl.setText(f"App Ativo: {app_name} ({prof})")
+            self.home_app_lbl.setStyleSheet("color: #ff2e4c; font-weight: 700; font-size: 12px;")
+        else:
+            self.matched_app_label.setText("Nenhum app monitorado em execução")
+            self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
+            self.home_app_lbl.setText("App Monitorado: Nenhum em execução")
+            self.home_app_lbl.setStyleSheet("color: #8c95a6; font-size: 12px;")
+
+    def _load_app_table(self):
+        apps = self.rule_manager.config.get("apps", [])
+        self.app_table.setRowCount(len(apps))
+
+        for row, app in enumerate(apps):
+            cb = QCheckBox()
+            cb.setChecked(app.get("enabled", True))
+            cb.toggled.connect(lambda chk, r=app.get("id"): self._toggle_rule_enabled(r, chk))
+            cb_container = QWidget()
+            cb_l = QHBoxLayout(cb_container)
+            cb_l.addWidget(cb)
+            cb_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cb_l.setContentsMargins(0, 0, 0, 0)
+            self.app_table.setCellWidget(row, 0, cb_container)
+
+            self.app_table.setItem(row, 1, QTableWidgetItem(app.get("name", "")))
+            self.app_table.setItem(row, 2, QTableWidgetItem(app.get("pattern", "")))
+            self.app_table.setItem(row, 3, QTableWidgetItem(app.get("profile", "").upper()))
+            self.app_table.setItem(row, 4, QTableWidgetItem(app.get("fan_curve", "Padrão do Sistema")))
+
+    def _toggle_rule_enabled(self, rule_id, enabled):
+        for app in self.rule_manager.config.get("apps", []):
+            if app.get("id") == rule_id:
+                app["enabled"] = enabled
+                self.rule_manager.save_config()
+                break
+
+    def _toggle_watcher_enabled(self, enabled):
+        self.rule_manager.config["enabled"] = enabled
+        self.rule_manager.save_config()
+
+    def _on_add_app(self):
+        curves = list(self.curve_manager.config.get("presets", {}).keys())
+        diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves)
+        if diag.exec() == QDialog.DialogCode.Accepted:
+            data = diag.get_rule_data()
+            self.rule_manager.add_rule(
+                name=data["name"],
+                pattern=data["pattern"],
+                profile=data["profile"],
+                fan_curve=data["fan_curve"],
+                match_type=data["match_type"]
+            )
+            self._load_app_table()
+
+    def _on_edit_app(self):
+        row = self.app_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para editar.")
+            return
+        apps = self.rule_manager.config.get("apps", [])
+        if row < len(apps):
+            rule = apps[row]
+            curves = list(self.curve_manager.config.get("presets", {}).keys())
+            diag = AddAppDialog(self, self.hardware.get_available_profiles(), curves, existing_rule=rule)
+            if diag.exec() == QDialog.DialogCode.Accepted:
+                new_data = diag.get_rule_data()
+                new_data["id"] = rule["id"]
+                self.rule_manager.update_rule(rule["id"], new_data)
+                self._load_app_table()
+
+    def _on_remove_app(self):
+        row = self.app_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para remover.")
+            return
+        apps = self.rule_manager.config.get("apps", [])
+        if row < len(apps):
+            rule = apps[row]
+            reply = QMessageBox.question(
+                self, "Confirmar Remoção",
+                f"Deseja remover a regra para '{rule.get('name')}'?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.rule_manager.remove_rule(rule["id"])
+                self._load_app_table()
+
+    def _on_test_rule(self):
+        row = self.app_table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Aviso", "Selecione uma regra na tabela para testar.")
+            return
+        apps = self.rule_manager.config.get("apps", [])
+        if row < len(apps):
+            rule = apps[row]
+            prof = rule.get("profile")
+            curv = rule.get("fan_curve")
+            if self.curve_manager.config.get("manage_os_power_profile", False):
+                self.hardware.set_thermal_profile(prof)
+            if curv and curv != "Padrão do Sistema":
+                self.curve_worker.set_app_curve_override(curv)
+            QMessageBox.information(
+                self, "Teste Aplicado",
+                f"Curva '{curv}' aplicada temporariamente para teste!"
+                if not self.curve_manager.config.get("manage_os_power_profile", False)
+                else f"Modo '{prof}' e Curva '{curv}' aplicados temporariamente para teste!"
+            )
+
+    # --- Tray, Autostart & Single Instance ---
+
+    def _get_icon_path(self) -> str:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        local_icon = os.path.join(script_dir, "icon.png")
+        if os.path.exists(local_icon):
+            return local_icon
+        return local_icon
+
+    def _create_app_icon(self) -> QIcon:
+        icon_path = self._get_icon_path()
+        if os.path.exists(icon_path):
+            return QIcon(icon_path)
+        pix = QPixmap(64, 64)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QBrush(QColor("#0b0c10")))
+        p.setPen(QPen(QColor("#e60023"), 4))
+        p.drawEllipse(4, 4, 56, 56)
+        p.setPen(QPen(QColor("#ffffff")))
+        p.setFont(QFont("Segoe UI", 24, QFont.Weight.Black))
+        p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "N")
+        p.end()
+        return QIcon(pix)
+
+    def _format_mode_times(self) -> str:
+        if not self.session_mode_seconds:
+            return "Tempo por Modo: --"
+        mode_names = {
+            "low-power": "Eco",
+            "quiet": "Silenciosa",
+            "balanced": "Normal",
+            "balanced-performance": "Desempenho",
+            "performance": "Turbo",
+            "turbo": "Turbo",
+        }
+        parts = []
+        for prof, secs in sorted(self.session_mode_seconds.items(), key=lambda kv: kv[1], reverse=True):
+            s = int(secs)
+            if s < 60:
+                t_str = f"{s}s"
+            elif s < 3600:
+                t_str = f"{s // 60}m"
+            else:
+                t_str = f"{s // 3600}h{(s % 3600) // 60:02d}m"
+            parts.append(f"{mode_names.get(prof, prof.capitalize())} {t_str}")
+        return "Tempo por Modo: " + " • ".join(parts[:4])
+
+    def _write_live_status(
+        self,
+        profile: str,
+        curve: str,
+        cpu_temp: float,
+        gpu_temp: float,
+        fans: Dict[str, Any],
+        on_ac: bool,
+        bat_pct: int,
+    ):
+        try:
+            status_dir = os.path.expanduser("~/.config/damx")
+            os.makedirs(status_dir, exist_ok=True)
+            payload = {
+                "profile": profile,
+                "curve": curve,
+                "cpu_temp": round(cpu_temp, 1),
+                "gpu_temp": round(gpu_temp, 1),
+                "cpu_rpm": fans.get("cpu_rpm", 0),
+                "gpu_rpm": fans.get("gpu_rpm", 0),
+                "on_ac": on_ac,
+                "bat_pct": bat_pct,
+                "ts": int(time.time()),
+            }
+            with open(os.path.join(status_dir, "live_status.json"), "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def _install_plasma_widget(self):
+        import subprocess, shutil
+        pkg_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plasmoid", "com.damx.nitrosense")
+        if not os.path.exists(pkg_dir):
+            QMessageBox.warning(self, "Widget não encontrado", f"Pasta do widget não encontrada em:\n{pkg_dir}")
+            return
+        kpkg = shutil.which("kpackagetool6") or shutil.which("kpackagetool5")
+        if not kpkg:
+            QMessageBox.warning(
+                self,
+                "KDE Plasma não detectado",
+                "Ferramenta kpackagetool6 não encontrada. Este recurso é para o painel do KDE Plasma.",
+            )
+            return
+        res = subprocess.run([kpkg, "-t", "Plasma/Applet", "-u", pkg_dir], capture_output=True, text=True)
+        if res.returncode != 0:
+            res = subprocess.run([kpkg, "-t", "Plasma/Applet", "-i", pkg_dir], capture_output=True, text=True)
+        if res.returncode == 0:
+            QMessageBox.information(
+                self,
+                "Widget Instalado",
+                "Widget 'DAMX NitroSense' instalado no KDE Plasma!\n\n"
+                "Para colocá-lo na sua barra de tarefas:\n"
+                "1. Clique com o botão direito na barra de tarefas → 'Adicionar ou Gerenciar Widgets'\n"
+                "2. Procure por 'DAMX NitroSense' e arraste para a barra.",
+            )
+        else:
+            QMessageBox.warning(self, "Erro ao instalar widget", res.stderr.strip() or res.stdout.strip())
+
+    def _reset_temp_peaks(self):
+        temps = self.hardware.get_temperatures()
+        cpu_t = max(0.0, float(temps.get("cpu", 0.0)))
+        gpu_t = max(0.0, float(temps.get("gpu", 0.0)))
+        self.peak_cpu_temp = cpu_t
+        self.peak_gpu_temp = gpu_t
+        self._cpu_temp_sum = cpu_t if cpu_t > 0 else 0.0
+        self._gpu_temp_sum = gpu_t if gpu_t > 0 else 0.0
+        self._temp_samples = 1 if (cpu_t > 0 or gpu_t > 0) else 0
+        self.session_mode_seconds.clear()
+        self._last_stats_ts = time.monotonic()
+
+        p_cpu_str = f"{self.peak_cpu_temp:.0f}°C" if self.peak_cpu_temp > 0 else "--°C"
+        p_gpu_str = f"{self.peak_gpu_temp:.0f}°C" if self.peak_gpu_temp > 0 else "--°C"
+        self.home_peaks_lbl.setText(f"Picos da Sessão: CPU {p_cpu_str}  |  GPU {p_gpu_str}")
+        if self._temp_samples > 0:
+            self.home_avg_lbl.setText(f"Média Térmica: CPU {cpu_t:.1f}°C  |  GPU {gpu_t:.1f}°C")
+        else:
+            self.home_avg_lbl.setText("Média Térmica: CPU --°C  |  GPU --°C")
+        self.home_mode_time_lbl.setText("Tempo por Modo: --")
+
+    def _on_manage_os_power_toggled(self, enabled: bool):
+        self.curve_manager.config["manage_os_power_profile"] = enabled
+        self.curve_manager.save_config()
+        for grp in getattr(self, "_os_power_controlled_groups", []):
+            grp.setEnabled(enabled)
+        self._last_power_state = None  # force re-evaluation on next tick
+
+    def _on_power_settings_changed(self, *args):
+        self.curve_manager.config["auto_power_switch"] = self.auto_power_cb.isChecked()
+        self.curve_manager.config["ac_profile"] = self.ac_profile_combo.currentText()
+        self.curve_manager.config["battery_profile"] = self.bat_profile_combo.currentText()
+        self.curve_manager.config["low_battery_switch"] = self.low_bat_switch_cb.isChecked()
+        self.curve_manager.config["low_battery_threshold"] = self.low_bat_thresh_spin.value()
+        self.curve_manager.config["low_battery_profile"] = self.low_bat_profile_combo.currentText()
+        self.curve_manager.save_config()
+        self._last_power_state = None
+
+    def _on_eco_cooldown_settings_changed(self, *args):
+        self.curve_manager.config["postgame_cooldown_enabled"] = self.postgame_cb.isChecked()
+        self.curve_manager.config["postgame_cooldown_seconds"] = self.postgame_secs_spin.value()
+        self.curve_manager.config["postgame_cooldown_max_temp"] = float(self.postgame_temp_spin.value())
+        self.curve_manager.config["postgame_cooldown_fan_pct"] = self.postgame_fan_spin.value()
+        self.curve_manager.config["eco_cpu_turbo_off"] = self.eco_turbo_off_cb.isChecked()
+        self.curve_manager.config["eco_cpu_epp"] = self.eco_epp_combo.currentText()
+        self.curve_manager.save_config()
+        self.watcher.set_fan_config(self.curve_manager.config)
+        if self.curve_manager.config.get("manage_os_power_profile", False):
+            curr_prof = self.hardware.get_current_profile()
+            if (curr_prof or "").lower() in ("low-power", "eco"):
+                self.hardware.apply_cpu_tuning_for_profile(curr_prof, self.curve_manager.config)
+
+    def _apply_profile_and_sync(
+        self, profile: str, notify_msg: Optional[str] = None, allow_prompt: bool = True
+    ) -> bool:
+        if not self.curve_manager.config.get("manage_os_power_profile", False):
+            self._apply_fan_curve_for_mode(profile)
+        ok, _ = self.hardware.set_thermal_profile(profile, allow_prompt=allow_prompt)
+        if not ok:
+            return False
+        if self.curve_manager.config.get("manage_os_power_profile", False):
+            self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
+        self.status_label.setText(f"MODO: {profile.upper()}")
+        if profile in self.mode_buttons:
+            self.mode_buttons[profile].setChecked(True)
+        if profile in self.radio_buttons:
+            self.radio_buttons[profile].blockSignals(True)
+            self.radio_buttons[profile].setChecked(True)
+            self.radio_buttons[profile].blockSignals(False)
+        self._sync_curve_ui_to_profile(profile)
+        if (
+            notify_msg
+            and self.tray_icon is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            self.tray_icon.showMessage(
+                "DAMX NitroSense",
+                notify_msg,
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+        return True
+
+    def _evaluate_power_auto_switch(self, on_ac: bool, bat_pct: int):
+        cfg = self.curve_manager.config
+        if not cfg.get("manage_os_power_profile", False) or not cfg.get("auto_power_switch", False):
+            self._last_power_state = None
+            return
+        if self._active_app_rule is not None or self.curve_worker.override_preset_name:
+            return
+
+        threshold = int(cfg.get("low_battery_threshold", 25))
+        if on_ac:
+            state = "ac"
+            target_profile = cfg.get("ac_profile", "balanced")
+            reason = f"Carregador conectado → modo {target_profile.upper()}"
+        elif cfg.get("low_battery_switch", True) and bat_pct <= threshold:
+            state = "low_bat"
+            target_profile = cfg.get("low_battery_profile", "low-power")
+            reason = f"Bateria em {bat_pct}% (≤ {threshold}%) → modo {target_profile.upper()}"
+        else:
+            state = "bat"
+            target_profile = cfg.get("battery_profile", "quiet")
+            reason = f"Na bateria ({bat_pct}%) → modo {target_profile.upper()}"
+
+        if state != self._last_power_state:
+            is_initial = self._last_power_state is None
+            self._last_power_state = state
+            self._power_manual_override = False
+            # Enforce target for 8s after AC/battery transition so OS/BIOS/daemon events can't revert it
+            self._power_enforce_until = time.monotonic() + 8.0
+            if self.hardware.get_current_profile() != target_profile:
+                self._apply_profile_and_sync(
+                    target_profile,
+                    notify_msg=None if is_initial else reason,
+                    allow_prompt=False,
+                )
+        elif not self._power_manual_override and time.monotonic() < self._power_enforce_until:
+            if self.hardware.get_current_profile() != target_profile:
+                self._apply_profile_and_sync(
+                    target_profile,
+                    notify_msg=None,
+                    allow_prompt=False,
+                )
+
+    def _init_tray(self):
+        app_icon = self._create_app_icon()
+        self.setWindowIcon(app_icon)
+
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+
+        self.tray_icon = QSystemTrayIcon(app_icon, self)
+        self.tray_icon.setToolTip("DAMX NitroSense (Em segundo plano)")
+
+        self.tray_menu = QMenu(self)
+        self.tray_menu.setStyleSheet("""
+            QMenu {
+                background-color: #13151b;
+                color: #f0f2f5;
+                border: 1px solid #e60023;
+                border-radius: 6px;
+                padding: 6px;
+            }
+            QMenu::item {
+                padding: 7px 20px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: rgba(230, 0, 35, 0.25);
+                color: #ffffff;
+            }
+            QMenu::item:disabled {
+                color: #8c95a6;
+            }
+        """)
+
+        self.tray_status_action = QAction("DAMX NitroSense Ativo", self)
+        self.tray_status_action.setEnabled(False)
+        self.tray_menu.addAction(self.tray_status_action)
+        self.tray_menu.addSeparator()
+
+        # Direct 1-click mode switching at the top level of the taskbar tray menu
+        self.tray_mode_actions.clear()
+        mode_labels = {
+            "low-power": "Modo: Eco",
+            "quiet": "Modo: Silenciosa",
+            "balanced": "Modo: Normal",
+            "balanced-performance": "Modo: Desempenho",
+            "performance": "Modo: Turbo",
+            "turbo": "Modo: Turbo",
+        }
+        for prof in self.hardware.get_available_profiles():
+            label = mode_labels.get(prof, f"Modo: {prof.capitalize()}")
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda checked=False, p=prof, lbl=label: self._on_tray_mode_selected(p, lbl))
+            self.tray_menu.addAction(act)
+            self.tray_mode_actions[prof] = act
+
+        self.tray_menu.addSeparator()
+
+        open_action = QAction("Abrir DAMX NitroSense", self)
+        open_action.triggered.connect(self._show_and_raise)
+        self.tray_menu.addAction(open_action)
+
+        self.tray_curve_action = QAction("Curva Dinâmica Ativada", self)
+        self.tray_curve_action.setCheckable(True)
+        self.tray_curve_action.setChecked(self.curve_manager.config.get("enabled", True))
+        self.tray_curve_action.triggered.connect(lambda chk: self.enable_curve_cb.setChecked(chk))
+        self.tray_menu.addAction(self.tray_curve_action)
+
+        self.tray_presets_menu = QMenu("Preset Acústico", self.tray_menu)
+        self.tray_preset_actions.clear()
+        for p_name in self.curve_manager.config.get("presets", {}).keys():
+            act = QAction(p_name, self)
+            act.setCheckable(True)
+            act.triggered.connect(lambda checked=False, name=p_name: self._on_tray_preset_selected(name))
+            self.tray_presets_menu.addAction(act)
+            self.tray_preset_actions[p_name] = act
+        self.tray_menu.addMenu(self.tray_presets_menu)
+
+        self.tray_menu.addSeparator()
+        quit_action = QAction("Sair Completamente", self)
+        quit_action.triggered.connect(self._quit_app)
+        self.tray_menu.addAction(quit_action)
+
+        self.tray_menu.aboutToShow.connect(self._update_tray_menu)
+        self.tray_icon.setContextMenu(self.tray_menu)
+        self.tray_icon.activated.connect(self._on_tray_activated)
+        self.tray_icon.show()
+
+    def _on_tray_mode_selected(self, profile: str, label: str):
+        self._power_manual_override = True
+        self._power_enforce_until = 0.0
+        if self._apply_profile_and_sync(profile, notify_msg=f"Modo alterado para {label}"):
+            self._refresh_metrics()
+
+    def _on_tray_preset_selected(self, preset_name: str):
+        self.preset_combo.setCurrentText(preset_name)
+        if self.tray_icon is not None and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon.showMessage(
+                "DAMX NitroSense",
+                f"Curva alterada para {preset_name}",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+
+    def _update_tray_menu(self):
+        curr_prof = self.hardware.get_current_profile()
+        prof = curr_prof.upper()
+        temps = self.hardware.get_temperatures()
+        preset = self.curve_manager.config.get("selected_preset_cpu", "")
+        self.tray_status_action.setText(
+            f"Modo: {prof} | CPU {temps.get('cpu', 0):.0f}°C | GPU {temps.get('gpu', 0):.0f}°C"
+        )
+        self.tray_curve_action.setChecked(self.enable_curve_cb.isChecked())
+        for p, act in self.tray_mode_actions.items():
+            act.setChecked(p == curr_prof)
+        for p_name, act in self.tray_preset_actions.items():
+            act.setChecked(p_name == preset)
+        self.tray_icon.setToolTip(f"DAMX NitroSense ({prof}) - {preset}")
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            if self.isVisible() and not self.isMinimized():
+                self.hide()
+            else:
+                self._show_and_raise()
+        elif reason == QSystemTrayIcon.ActivationReason.MiddleClick:
+            available = self.hardware.get_available_profiles()
+            if available:
+                curr = self.hardware.get_current_profile()
+                idx = available.index(curr) if curr in available else -1
+                nxt = available[(idx + 1) % len(available)]
+                self._on_tray_mode_selected(nxt, nxt.capitalize())
+
+    def _show_and_raise(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_app(self):
+        self._force_quit = True
+        self.close()
+        QApplication.quit()
+
+    def _is_autostart_enabled(self) -> bool:
+        path = os.path.expanduser("~/.config/autostart/damx-profile-manager.desktop")
+        return os.path.exists(path)
+
+    def _toggle_start_minimized(self, enabled: bool):
+        self.curve_manager.config["start_minimized"] = enabled
+        self.curve_manager.save_config()
+        if self._is_autostart_enabled():
+            self._toggle_autostart(True)
+
+    def _toggle_minimize_to_tray(self, enabled: bool):
+        self.curve_manager.config["minimize_to_tray"] = enabled
+        self.curve_manager.save_config()
+
+    def _toggle_autostart(self, enabled: bool):
+        autostart_dir = os.path.expanduser("~/.config/autostart")
+        os.makedirs(autostart_dir, exist_ok=True)
+        desktop_file = os.path.join(autostart_dir, "damx-profile-manager.desktop")
+
+        if enabled:
+            script_path = os.path.abspath(__file__)
+            icon_path = self._get_icon_path()
+            icon_val = icon_path if os.path.exists(icon_path) else "damx"
+            min_flag = " --minimized" if self.curve_manager.config.get("start_minimized", True) else ""
+            content = f"""[Desktop Entry]
+Type=Application
+Name=DAMX NitroSense - Curvas & Perfis
+Comment=Curvas acusticas e perfis por app para Acer Nitro/Predator
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}"{min_flag}
+Icon={icon_val}
+Terminal=false
+Categories=Utility;System;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
+StartupNotify=false
+"""
+            with open(desktop_file, "w") as f:
+                f.write(content)
+        else:
+            if os.path.exists(desktop_file):
+                os.remove(desktop_file)
+
+    def _reinstall_menu_entry(self):
+        dest_dir = os.path.expanduser("~/.local/share/applications")
+        os.makedirs(dest_dir, exist_ok=True)
+        desktop_file = os.path.join(dest_dir, "damx-manager.desktop")
+
+        icon_path = self._get_icon_path()
+
+        script_path = os.path.abspath(__file__)
+        content = f"""[Desktop Entry]
+Type=Application
+Name=DAMX NitroSense - Curvas & Perfis
+GenericName=Gerenciador de Fans e Perfis Térmicos
+Comment=Curvas de ventoinha acústicas e perfis automáticos por aplicativo para Acer Nitro e Predator
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}"
+Icon={icon_path}
+Terminal=false
+Categories=Settings;System;HardwareSettings;Utility;
+Keywords=acer;nitro;nitrosense;predator;fan;cooling;performance;damx;linuwu;
+StartupNotify=true
+Actions=Eco;Silenciosa;Normal;Desempenho;
+
+[Desktop Action Eco]
+Name=Modo Eco (Economia)
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode low-power
+
+[Desktop Action Silenciosa]
+Name=Modo Silenciosa (Quiet)
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode quiet
+
+[Desktop Action Normal]
+Name=Modo Normal (Balanced)
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanced
+
+[Desktop Action Desempenho]
+Name=Modo Desempenho (Performance)
+Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanced-performance
+"""
+        try:
+            with open(desktop_file, "w") as f:
+                f.write(content)
+            import subprocess
+            subprocess.run(["update-desktop-database", dest_dir], capture_output=True)
+            QMessageBox.information(self, "Menu Atualizado", "Atalho do DAMX NitroSense atualizado no menu de aplicativos com sucesso!")
+        except Exception as e:
+            QMessageBox.warning(self, "Erro", f"Falha ao criar atalho no menu: {e}")
+
+    def closeEvent(self, event):
+        keep_in_tray = (
+            not self._force_quit
+            and self.curve_manager.config.get("minimize_to_tray", True)
+            and self.tray_icon is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        )
+        if keep_in_tray:
+            event.ignore()
+            self.hide()
+            if not self._tray_notified:
+                self.tray_icon.showMessage(
+                    "DAMX NitroSense",
+                    "O gerenciador continua funcionando em segundo plano na bandeja do sistema.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    3000,
+                )
+                self._tray_notified = True
+            return
+
+        self.watcher.stop()
+        self.curve_worker.stop()
+        self.refresh_timer.stop()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        if hasattr(self, "_ipc_server") and self._ipc_server is not None:
+            self._ipc_server.close()
+        super().closeEvent(event)
+
+
+IPC_SERVER_NAME = f"damx-profile-manager-ipc-{os.getuid()}"
+
+
+def _notify_existing_instance(minimized: bool, set_mode: Optional[str] = None) -> bool:
+    sock = QLocalSocket()
+    sock.connectToServer(IPC_SERVER_NAME)
+    if sock.waitForConnected(400):
+        if set_mode:
+            sock.write(f"SET_MODE:{set_mode}".encode("utf-8"))
+            sock.waitForBytesWritten(400)
+        elif not minimized:
+            sock.write(b"SHOW")
+            sock.waitForBytesWritten(400)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
+def main():
+    os.environ.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+    start_minimized = "--minimized" in sys.argv or "--background" in sys.argv
+
+    set_mode: Optional[str] = None
+    if "--set-mode" in sys.argv:
+        idx = sys.argv.index("--set-mode")
+        if idx + 1 < len(sys.argv):
+            set_mode = sys.argv[idx + 1].strip().lower()
+            start_minimized = True
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("DAMX NitroSense")
+    app.setDesktopFileName("damx-manager")
+
+    if _notify_existing_instance(start_minimized, set_mode=set_mode):
+        sys.exit(0)
+
+    app.setQuitOnLastWindowClosed(False)
+
+    window = MainWindow()
+    if set_mode:
+        window._on_tray_mode_selected(set_mode, set_mode.capitalize())
+
+    QLocalServer.removeServer(IPC_SERVER_NAME)
+    ipc_server = QLocalServer(window)
+    if ipc_server.listen(IPC_SERVER_NAME):
+        def _on_new_connection():
+            conn = ipc_server.nextPendingConnection()
+            if conn:
+                conn.waitForReadyRead(300)
+                msg = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip()
+                if msg.startswith("SET_MODE:"):
+                    mode = msg.split(":", 1)[1].strip().lower()
+                    if mode:
+                        window._on_tray_mode_selected(mode, mode.capitalize())
+                    conn.write(b"OK\n")
+                    conn.waitForBytesWritten(300)
+                elif msg == "SHOW" or not msg:
+                    window._show_and_raise()
+                conn.close()
+
+        ipc_server.newConnection.connect(_on_new_connection)
+    window._ipc_server = ipc_server
+
+    if start_minimized and QSystemTrayIcon.isSystemTrayAvailable():
+        window.hide()
+    else:
+        window.show()
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

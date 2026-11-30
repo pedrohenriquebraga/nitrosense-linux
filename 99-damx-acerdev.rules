@@ -1,0 +1,22 @@
+# DAMX Profile Manager - udev rules for passwordless access to Acer WMI / ACPI sysfs controls
+# Grants the 'linuwu_sense' group write access to platform profile and fan speed files.
+# Install to: /etc/udev/rules.d/99-damx-acerdev.rules
+# Apply with: sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Platform performance profile (ACPI & modern kernel platform-profile class)
+SUBSYSTEM=="firmware", KERNEL=="acpi", ACTION=="add|change", \
+    RUN+="/bin/chmod 664 /sys/firmware/acpi/platform_profile", \
+    RUN+="/bin/chgrp linuwu_sense /sys/firmware/acpi/platform_profile"
+
+SUBSYSTEM=="platform-profile", ACTION=="add|change", \
+    RUN+="/bin/chmod 664 /sys/class/platform-profile/platform-profile-0/profile", \
+    RUN+="/bin/chgrp linuwu_sense /sys/class/platform-profile/platform-profile-0/profile"
+
+# acer-wmi NitroSense controls (fan speed, battery limiter/calibration, usb charging, keyboard backlight timeout)
+SUBSYSTEM=="platform", DRIVER=="acer-wmi", ACTION=="add|change", \
+    RUN+="/bin/chmod 664 /sys/devices/platform/acer-wmi/nitro_sense/fan_speed /sys/devices/platform/acer-wmi/nitro_sense/battery_limiter /sys/devices/platform/acer-wmi/nitro_sense/battery_calibration /sys/devices/platform/acer-wmi/nitro_sense/usb_charging /sys/devices/platform/acer-wmi/nitro_sense/backlight_timeout", \
+    RUN+="/bin/chgrp linuwu_sense /sys/devices/platform/acer-wmi/nitro_sense/fan_speed /sys/devices/platform/acer-wmi/nitro_sense/battery_limiter /sys/devices/platform/acer-wmi/nitro_sense/battery_calibration /sys/devices/platform/acer-wmi/nitro_sense/usb_charging /sys/devices/platform/acer-wmi/nitro_sense/backlight_timeout"
+
+# acer-wmi root-level (alternative path)
+SUBSYSTEM=="platform", DRIVER=="acer-wmi", ACTION=="add|change", \
+    RUN+="/bin/chmod 664 /sys/devices/platform/acer-wmi/fan_speed"

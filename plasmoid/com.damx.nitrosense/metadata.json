@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "DAMX NitroSense"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Monitoramento CPU/GPU e switch rápido de modo térmico para Acer Nitro/Predator",
+        "EnabledByDefault": true,
+        "Icon": "computer-laptop",
+        "Id": "com.damx.nitrosense",
+        "License": "GPL-3.0",
+        "Name": "DAMX NitroSense",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

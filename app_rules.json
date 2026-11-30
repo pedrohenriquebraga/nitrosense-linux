@@ -1,0 +1,43 @@
+{
+  "enabled": true,
+  "default_profile": "balanced",
+  "check_interval_seconds": 2.0,
+  "apps": [
+    {
+      "id": "steam",
+      "name": "Steam & Jogos Steam",
+      "pattern": "steam",
+      "match_type": "name_or_cmdline",
+      "profile": "balanced-performance",
+      "fan_curve": "Turbo",
+      "enabled": true
+    },
+    {
+      "id": "heroic",
+      "name": "Heroic Games Launcher",
+      "pattern": "heroic",
+      "match_type": "name_or_cmdline",
+      "profile": "balanced-performance",
+      "fan_curve": "Turbo",
+      "enabled": true
+    },
+    {
+      "id": "lutris",
+      "name": "Lutris Gaming",
+      "pattern": "lutris",
+      "match_type": "name_or_cmdline",
+      "profile": "balanced-performance",
+      "fan_curve": "Turbo",
+      "enabled": true
+    },
+    {
+      "id": "code",
+      "name": "Visual Studio Code",
+      "pattern": "code",
+      "match_type": "name_or_cmdline",
+      "profile": "quiet",
+      "fan_curve": "Normal",
+      "enabled": false
+    }
+  ]
+}
