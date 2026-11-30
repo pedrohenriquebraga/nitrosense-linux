@@ -112,6 +112,7 @@ class FanCurveManager:
             "update_interval_seconds": 2.0,
             "acoustic_smoothing": True,
             "minimum_change_interval_seconds": 3,
+            "predictive_fan_enabled": True,
             "acoustic_cap": DEFAULT_ACOUSTIC_CAP,
             "max_step_delta": 8,
             "manage_os_power_profile": False,
@@ -388,6 +389,11 @@ class FanCurveWorker:
         self.last_fan_command_at: float = 0.0
         self._ema_cpu_temp: Optional[float] = None
         self._ema_gpu_temp: Optional[float] = None
+        self._previous_cpu_temp: Optional[float] = None
+        self._previous_gpu_temp: Optional[float] = None
+        self._last_temp_sample_at: Optional[float] = None
+        self._cpu_rising_samples = 0
+        self._gpu_rising_samples = 0
 
         # Spin-down delay counters
         self.spin_down_hold_cpu = 0
@@ -496,6 +502,24 @@ class FanCurveWorker:
             return target if abs(diff) <= down_delta else current - down_delta
         return target
 
+    @staticmethod
+    def _predict_rising_temperature(
+        current: float, previous: Optional[float], elapsed: float, rising_samples: int
+    ) -> Tuple[float, int]:
+        """Predict a short, bounded rise after two consecutive meaningful increases."""
+        if previous is None or elapsed <= 0 or elapsed > 5.0:
+            return current, 0
+        rise = current - previous
+        rate = rise / elapsed
+        if rise >= 0.8 and rate >= 0.6:
+            rising_samples += 1
+        else:
+            rising_samples = 0
+        if rising_samples < 2 or rate < 0.8:
+            return current, rising_samples
+        projected_rise = min(8.0, rate * 4.0)
+        return current + projected_rise, rising_samples
+
     def _run_loop(self):
         while self.running:
             try:
@@ -511,6 +535,20 @@ class FanCurveWorker:
                 temps = self.hardware.get_temperatures()
                 cpu_t = temps.get("cpu", 0.0)
                 gpu_t = temps.get("gpu", 0.0)
+                sample_at = time.monotonic()
+                sample_elapsed = (
+                    sample_at - self._last_temp_sample_at
+                    if self._last_temp_sample_at is not None else 0.0
+                )
+                predicted_cpu_t, self._cpu_rising_samples = self._predict_rising_temperature(
+                    cpu_t, self._previous_cpu_temp, sample_elapsed, self._cpu_rising_samples
+                )
+                predicted_gpu_t, self._gpu_rising_samples = self._predict_rising_temperature(
+                    gpu_t, self._previous_gpu_temp, sample_elapsed, self._gpu_rising_samples
+                )
+                self._previous_cpu_temp = cpu_t
+                self._previous_gpu_temp = gpu_t
+                self._last_temp_sample_at = sample_at
 
                 # Determine active curve (check for app override first)
                 if self.override_preset_name:
@@ -555,6 +593,14 @@ class FanCurveWorker:
                     self._ema_gpu_temp = gpu_t
                     eval_cpu_t = cpu_t
                     eval_gpu_t = gpu_t
+
+                predictive_enabled = (
+                    cfg.get("predictive_fan_enabled", True)
+                    and dynamics["mode"] == "gamer"
+                )
+                if predictive_enabled:
+                    eval_cpu_t = max(eval_cpu_t, predicted_cpu_t)
+                    eval_gpu_t = max(eval_gpu_t, predicted_gpu_t)
 
                 cpu_curve = self.curve_manager.get_curve(active_cpu_preset)
                 gpu_curve = self.curve_manager.get_curve(active_gpu_preset)

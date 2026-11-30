@@ -1856,6 +1856,15 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(opt_row)
 
+        self.predictive_fan_cb = QCheckBox("Antecipar aumento de temperatura (somente Desempenho/Turbo)")
+        self.predictive_fan_cb.setToolTip(
+            "Prevê uma subida curta após detectar aumento contínuo da temperatura. "
+            "A previsão é limitada e só atua nas curvas de Desempenho/Turbo."
+        )
+        self.predictive_fan_cb.setChecked(self.curve_manager.config.get("predictive_fan_enabled", True))
+        self.predictive_fan_cb.toggled.connect(self._toggle_predictive_fan)
+        layout.addWidget(self.predictive_fan_cb)
+
         # Fan Curve Plot
         self.curve_plot = FanCurvePlotWidget(self)
         self.curve_plot.set_acoustic_cap(self.curve_manager.get_acoustic_cap())
@@ -2957,6 +2966,10 @@ class MainWindow(QMainWindow):
 
     def _on_fan_change_interval_changed(self, seconds: int):
         self.curve_manager.config["minimum_change_interval_seconds"] = int(seconds)
+        self.curve_manager.save_config()
+
+    def _toggle_predictive_fan(self, enabled: bool):
+        self.curve_manager.config["predictive_fan_enabled"] = bool(enabled)
         self.curve_manager.save_config()
 
     def _toggle_sync_with_acer_mode(self, enabled: bool):

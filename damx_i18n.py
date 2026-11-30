@@ -176,6 +176,8 @@ PT_TO_EN = {
     "Falha ao criar atalho no menu: ": "Could not create the application menu shortcut: ",
     "Atalho do DAMX NitroSense atualizado no menu de aplicativos com sucesso!": "DAMX NitroSense application menu shortcut updated.",
     "Intervalo mínimo entre mudanças:": "Minimum interval between changes:",
+    "Antecipar aumento de temperatura (somente Desempenho/Turbo)": "Anticipate temperature rises (Performance/Turbo only)",
+    "Prevê uma subida curta após detectar aumento contínuo da temperatura. A previsão é limitada e só atua nas curvas de Desempenho/Turbo.": "Predicts a short rise after detecting a sustained temperature increase. The prediction is limited and only applies to Performance/Turbo curves.",
     "Silencioso/Normal: rampa suave (6% subida / 5% descida por passo de 1,5s) com filtro térmico contra picos curtos.\nDesempenho/Turbo: resposta térmica filtrada e rampa gradual para reduzir pulsos, mantendo prioridade para picos críticos de temperatura.": "Quiet/Balanced: smooth ramp (6% up / 5% down per 1.5s step) with thermal filtering against short spikes.\nPerformance/Turbo: filtered thermal response and gradual ramp to reduce pulsing, while prioritizing critical temperature spikes.",
     "Driver Linuwu-Sense / Acer-WMI versão: ": "Linuwu-Sense / Acer-WMI driver version: ", "versão: ": "version: ",
     "Carregamento USB com Notebook Desligado (Power-Off USB Charging):": "USB charging while the laptop is off:",
