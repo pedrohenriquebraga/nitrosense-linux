@@ -111,6 +111,7 @@ class FanCurveManager:
             "hysteresis_celsius": 3.0,
             "update_interval_seconds": 2.0,
             "acoustic_smoothing": True,
+            "minimum_change_interval_seconds": 3,
             "acoustic_cap": DEFAULT_ACOUSTIC_CAP,
             "max_step_delta": 8,
             "manage_os_power_profile": False,
@@ -384,6 +385,7 @@ class FanCurveWorker:
         self.current_applied_gpu_speed: Optional[int] = None
         self.last_cpu_temp: float = 0.0
         self.last_gpu_temp: float = 0.0
+        self.last_fan_command_at: float = 0.0
         self._ema_cpu_temp: Optional[float] = None
         self._ema_gpu_temp: Optional[float] = None
 
@@ -428,7 +430,7 @@ class FanCurveWorker:
         """
         Return adaptive damping parameters based on the active curve/mode:
         - Silent / Office: smooth ramp (6% up / 5% down per 1.5s tick), EMA temp smoothing, short hold.
-        - Gamer: fast ramp-up (22% up / 1s tick) to prevent heat buildup, smooth spin-down (4% down).
+        - Performance: controlled ramp-up and slower spin-down to avoid audible fan pulses.
         """
         silent_presets = {
             "Eco",
@@ -447,13 +449,13 @@ class FanCurveWorker:
         ):
             return {
                 "mode": "gamer",
-                "interval": 1.0,
-                "temp_alpha": 0.85,
-                "max_up_delta": 22,
-                "max_down_delta": 4,
+                "interval": 1.5,
+                "temp_alpha": 0.55,
+                "max_up_delta": 10,
+                "max_down_delta": 3,
                 "spin_down_ticks": 3,
-                "hysteresis": 1.5,
-                "min_speed_trigger": 1,
+                "hysteresis": 3.0,
+                "min_speed_trigger": 3,
             }
 
         if preset_name in silent_presets or (
@@ -599,6 +601,7 @@ class FanCurveWorker:
                     target_gpu_speed = raw_target_gpu
 
                 should_update = False
+                safety_override = cpu_t >= 85.0 or gpu_t >= 85.0
                 if self.current_applied_cpu_speed is None or self.current_applied_gpu_speed is None:
                     should_update = True
                 else:
@@ -616,12 +619,15 @@ class FanCurveWorker:
                         ):
                             should_update = True
 
-                if should_update:
+                minimum_interval = max(0.0, float(cfg.get("minimum_change_interval_seconds", 3)))
+                interval_elapsed = time.monotonic() - self.last_fan_command_at
+                if should_update and (safety_override or minimum_interval == 0 or interval_elapsed >= minimum_interval):
                     self.hardware.set_fan_speed(target_cpu_speed, target_gpu_speed)
                     self.current_applied_cpu_speed = target_cpu_speed
                     self.current_applied_gpu_speed = target_gpu_speed
                     self.last_cpu_temp = eval_cpu_t
                     self.last_gpu_temp = eval_gpu_t
+                    self.last_fan_command_at = time.monotonic()
 
             except Exception as e:
                 logger.error(f"Error in fan curve worker: {e}")

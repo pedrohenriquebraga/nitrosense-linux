@@ -12,6 +12,10 @@ import json
 import re
 import socket
 import logging
+import glob
+import platform
+import shutil
+import subprocess
 from typing import Optional, Dict, Any, List, Tuple
 
 # Fast-path IPC for --set-mode before importing PyQt6 (instant <20ms switch from widget/taskbar)
@@ -41,7 +45,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QLineEdit,
     QFormLayout, QMessageBox, QGroupBox, QFrame, QRadioButton,
     QButtonGroup, QListWidget, QAbstractItemView, QSpinBox, QSlider,
-    QScrollArea, QSystemTrayIcon, QMenu, QSizePolicy, QInputDialog
+    QScrollArea, QSystemTrayIcon, QMenu, QSizePolicy, QInputDialog, QFileDialog
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QPointF, QRectF
 from PyQt6.QtGui import (
@@ -1822,11 +1826,23 @@ class MainWindow(QMainWindow):
         self.acoustic_smooth_cb = QCheckBox("Amortecimento Acústico Adaptativo (Anti-Pulsos)")
         self.acoustic_smooth_cb.setToolTip(
             "Silencioso/Normal: rampa suave (6% subida / 5% descida por passo de 1,5s) com filtro térmico contra picos curtos.\n"
-            "Gamer/Performance: aceleração rápida (22%/s) para resfriamento imediato e desaceleração suave."
+            "Desempenho/Turbo: resposta térmica filtrada e rampa gradual para reduzir pulsos, mantendo prioridade para picos críticos de temperatura."
         )
         self.acoustic_smooth_cb.setChecked(self.curve_manager.config.get("acoustic_smoothing", True))
         self.acoustic_smooth_cb.toggled.connect(self._toggle_acoustic_smoothing)
         opt_row.addWidget(self.acoustic_smooth_cb)
+
+        opt_row.addWidget(QLabel("Intervalo mínimo entre mudanças:"))
+        self.fan_change_interval_spin = QSpinBox()
+        self.fan_change_interval_spin.setRange(0, 10)
+        self.fan_change_interval_spin.setSuffix(" s")
+        self.fan_change_interval_spin.setToolTip(
+            "Evita enviar comandos de rotação repetidos em sequência. "
+            "Temperaturas de 85 °C ou mais ignoram este intervalo por segurança. 0 desativa o limite."
+        )
+        self.fan_change_interval_spin.setValue(int(self.curve_manager.config.get("minimum_change_interval_seconds", 3)))
+        self.fan_change_interval_spin.valueChanged.connect(self._on_fan_change_interval_changed)
+        opt_row.addWidget(self.fan_change_interval_spin)
 
         self.sync_mode_cb = QCheckBox("Alinhar curva ao modo Acer (Eco / Silencioso / Equilibrado / Desempenho)")
         self.sync_mode_cb.setChecked(self.curve_manager.config.get("sync_with_acer_mode", True))
@@ -2399,6 +2415,41 @@ class MainWindow(QMainWindow):
         dg_layout.addWidget(self.damx_status_lbl)
         layout.addWidget(damx_group)
 
+        # ── Driver/kernel and compatibility diagnostics ─────────────────────
+        diagnostic_group = QGroupBox("DIAGNÓSTICO E COMPATIBILIDADE")
+        diagnostic_layout = _group_layout(diagnostic_group, 8)
+        self.driver_update_status_lbl = QLabel("Verificando o driver para o kernel atual...")
+        self.driver_update_status_lbl.setWordWrap(True)
+        self.driver_update_status_lbl.setStyleSheet("font-weight: 700;")
+        diagnostic_layout.addWidget(self.driver_update_status_lbl)
+        diagnostic_layout.addWidget(QLabel(
+            "O relatório contém versões do sistema, modelo do equipamento e recursos detectados; "
+            "não inclui usuário, hostname, processos ou configurações pessoais."
+        ))
+
+        self.compatibility_table = QTableWidget(0, 3)
+        self.compatibility_table.setHorizontalHeaderLabels(["Recurso", "Estado", "Detalhes"])
+        self.compatibility_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.compatibility_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.compatibility_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.compatibility_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.compatibility_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.compatibility_table.setMinimumHeight(190)
+        diagnostic_layout.addWidget(self.compatibility_table)
+
+        diagnostic_buttons = QHBoxLayout()
+        self.refresh_diagnostics_btn = QPushButton("Verificar novamente")
+        self.refresh_diagnostics_btn.clicked.connect(self._refresh_diagnostics)
+        diagnostic_buttons.addWidget(self.refresh_diagnostics_btn)
+        self.export_diagnostics_btn = QPushButton("Exportar diagnóstico…")
+        self.export_diagnostics_btn.setProperty("class", "cyanVivid")
+        self.export_diagnostics_btn.clicked.connect(self._export_diagnostics)
+        diagnostic_buttons.addWidget(self.export_diagnostics_btn)
+        diagnostic_buttons.addStretch()
+        diagnostic_layout.addLayout(diagnostic_buttons)
+        layout.addWidget(diagnostic_group)
+        self._refresh_diagnostics()
+
         # ── 7. Autostart & tray ───────────────────────────────────────────────
         auto_group = QGroupBox("INICIALIZAÇÃO AUTOMÁTICA, SEGUNDO PLANO & MENU")
         ag_layout = _group_layout(auto_group, 10)
@@ -2437,6 +2488,205 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(auto_group)
         layout.addStretch()
+
+    @staticmethod
+    def _read_diagnostic_text(path: str) -> str:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as stream:
+                return stream.read().strip()
+        except OSError:
+            return ""
+
+    def _collect_diagnostics(self) -> Dict[str, Any]:
+        kernel = platform.release()
+        kernel_modules: Dict[str, List[str]] = {}
+        for modules_root in glob.glob("/lib/modules/*"):
+            release = os.path.basename(modules_root)
+            matches = glob.glob(os.path.join(modules_root, "**", "linuwu_sense.ko*"), recursive=True)
+            if matches:
+                kernel_modules[release] = matches
+
+        current_modules = kernel_modules.get(kernel, [])
+        module_loaded = os.path.isdir("/sys/module/linuwu_sense")
+        module_vermagic = ""
+        module_signer = ""
+        modinfo = shutil.which("modinfo")
+        if current_modules and modinfo:
+            for field, target in (("vermagic", "vermagic"), ("signer", "signer")):
+                try:
+                    result = subprocess.run(
+                        [modinfo, "-F", field, current_modules[0]],
+                        capture_output=True, text=True, timeout=2, check=False
+                    )
+                    if result.returncode == 0:
+                        if target == "vermagic":
+                            module_vermagic = result.stdout.strip()
+                        else:
+                            module_signer = result.stdout.strip()
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+        other_kernel_modules = sorted(release for release in kernel_modules if release != kernel)
+        module_kernel_version = module_vermagic.split()[0] if module_vermagic else ""
+        if module_loaded:
+            driver_state = "Ativo"
+            driver_summary = f"Linuwu-Sense está carregado no kernel {kernel}."
+        elif current_modules and module_kernel_version and module_kernel_version != kernel:
+            driver_state = "Incompatível"
+            driver_summary = (
+                f"O módulo encontrado declara suporte ao kernel {module_kernel_version}, mas o kernel atual é {kernel}. "
+                "Recompile/reinstale o driver para este kernel."
+            )
+        elif current_modules:
+            driver_state = "Atenção"
+            driver_summary = f"O módulo existe para {kernel}, mas não está carregado. Verifique assinatura e logs do kernel."
+        elif other_kernel_modules:
+            driver_state = "Atualização detectada"
+            driver_summary = (
+                f"Não há módulo para o kernel atual ({kernel}); há módulo para: "
+                f"{', '.join(other_kernel_modules)}. Recompile/reinstale o driver após a atualização do kernel."
+            )
+        else:
+            driver_state = "Não encontrado"
+            driver_summary = f"Não foi encontrado módulo Linuwu-Sense para o kernel {kernel}."
+
+        daemon_active = self.hardware.is_damx_daemon_active()
+        fan_endpoint = bool(self.hardware.fan_speed_path and os.path.exists(self.hardware.fan_speed_path))
+        profiles = self.hardware.get_available_profiles()
+        profile_endpoint = os.path.exists(self.hardware.profile_path)
+        temperatures = self.hardware.get_temperatures()
+        fans = self.hardware.get_fan_speeds()
+        cpu_state = self.hardware.get_cpu_power_state()
+        acer_features = self.hardware.get_nitro_features()
+        audio_available = bool(get_easyeffects_command())
+
+        compatibility = [
+            {
+                "recurso": "Driver e ventoinhas",
+                "estado": "Disponível" if (module_loaded or daemon_active or fan_endpoint) else "Indisponível",
+                "detalhes": "Driver ativo" if module_loaded else ("DAMX-Daemon ativo" if daemon_active else ("Interface de controle encontrada" if fan_endpoint else "Sem interface de controle de ventoinhas")),
+            },
+            {
+                "recurso": "Perfis de energia",
+                "estado": "Disponível" if profile_endpoint else "Parcial",
+                "detalhes": f"{', '.join(profiles)}" if profiles else "Nenhum perfil detectado",
+            },
+            {
+                "recurso": "Sensores térmicos",
+                "estado": "Disponível" if temperatures.get("cpu", 0) > 0 else "Indisponível",
+                "detalhes": ", ".join(f"{name.upper()}: {value:.1f} °C" for name, value in temperatures.items() if value > 0) or "Nenhum sensor de temperatura detectado",
+            },
+            {
+                "recurso": "Leitura de RPM",
+                "estado": "Disponível" if fans.get("cpu_rpm", 0) or fans.get("gpu_rpm", 0) else "Parcial",
+                "detalhes": f"CPU: {fans.get('cpu_rpm', 0)} RPM; GPU: {fans.get('gpu_rpm', 0)} RPM",
+            },
+            {
+                "recurso": "Ajustes de CPU (EPP/Turbo)",
+                "estado": "Disponível" if cpu_state.get("has_epp") or cpu_state.get("has_turbo_ctrl") else "Indisponível",
+                "detalhes": f"EPP: {'sim' if cpu_state.get('has_epp') else 'não'}; controle de Turbo: {'sim' if cpu_state.get('has_turbo_ctrl') else 'não'}",
+            },
+            {
+                "recurso": "Controles Acer adicionais",
+                "estado": "Disponível" if any(acer_features.get(key) for key in ("has_battery_limiter", "has_battery_calibration", "has_usb_charging", "has_backlight_timeout")) else "Indisponível",
+                "detalhes": "Limitador de bateria, calibração, USB desligado e iluminação do teclado são detectados individualmente.",
+            },
+            {
+                "recurso": "EasyEffects",
+                "estado": "Disponível" if audio_available else "Opcional",
+                "detalhes": "Integração de presets de áudio disponível" if audio_available else "EasyEffects não foi encontrado; os outros recursos continuam disponíveis",
+            },
+        ]
+
+        try:
+            os_release = platform.freedesktop_os_release()
+            distro = {"name": os_release.get("NAME", "Linux"), "version": os_release.get("VERSION_ID", "")}
+        except (AttributeError, OSError):
+            distro = {"name": "Linux", "version": ""}
+
+        secure_boot = "desconhecido"
+        mokutil = shutil.which("mokutil")
+        if mokutil:
+            try:
+                result = subprocess.run([mokutil, "--sb-state"], capture_output=True, text=True, timeout=2, check=False)
+                state_text = (result.stdout + result.stderr).strip()
+                if "enabled" in state_text.lower():
+                    secure_boot = "ativado"
+                elif "disabled" in state_text.lower():
+                    secure_boot = "desativado"
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        return {
+            "gerado_em": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "sistema": {
+                "distribuicao": distro,
+                "kernel": kernel,
+                "arquitetura": platform.machine(),
+                "python": platform.python_version(),
+                "secure_boot": secure_boot,
+                "modelo": self._read_diagnostic_text("/sys/class/dmi/id/product_name"),
+                "fabricante": self._read_diagnostic_text("/sys/class/dmi/id/sys_vendor"),
+            },
+            "driver": {
+                "estado": driver_state,
+                "resumo": driver_summary,
+                "carregado": module_loaded,
+                "kernels_com_modulo": sorted(kernel_modules),
+                "vermagic": module_vermagic,
+                "assinante": module_signer,
+            },
+            "compatibilidade": compatibility,
+            "privacidade": "Relatório não inclui nome de usuário, hostname, processos em execução, regras de apps nem arquivos de configuração pessoal.",
+        }
+
+    def _refresh_diagnostics(self):
+        try:
+            report = self._collect_diagnostics()
+        except Exception as exc:
+            logger.exception("Falha ao coletar diagnóstico do sistema")
+            self.driver_update_status_lbl.setText(f"Não foi possível coletar o diagnóstico: {exc}")
+            self.driver_update_status_lbl.setStyleSheet("color: #ff5252; font-weight: 700;")
+            return
+
+        self._last_diagnostics = report
+        driver = report["driver"]
+        self.driver_update_status_lbl.setText(driver["resumo"])
+        color = "#00e676" if driver["estado"] == "Ativo" else "#ffb300"
+        self.driver_update_status_lbl.setStyleSheet(f"color: {color}; font-weight: 700;")
+
+        rows = report["compatibilidade"]
+        self.compatibility_table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column, key in enumerate(("recurso", "estado", "detalhes")):
+                item = QTableWidgetItem(str(row[key]))
+                if column == 1:
+                    item.setForeground(QColor("#00e676" if row[key] == "Disponível" else "#ffb300" if row[key] in ("Parcial", "Opcional") else "#ff5252"))
+                self.compatibility_table.setItem(row_index, column, item)
+
+    def _export_diagnostics(self):
+        try:
+            report = self._collect_diagnostics()
+        except Exception as exc:
+            logger.exception("Falha ao coletar diagnóstico para exportação")
+            self._message("warning", "Falha ao coletar diagnóstico", str(exc))
+            return
+        suggested = os.path.expanduser(f"~/damx-diagnostico-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar diagnóstico do DAMX",
+            suggested,
+            "Relatório JSON (*.json)",
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as report_file:
+                json.dump(report, report_file, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            self._message("warning", "Falha ao exportar diagnóstico", str(exc))
+            return
+        self._message("information", "Diagnóstico exportado", f"Relatório salvo em:\n{path}")
 
     def _refresh_easyeffects_presets(self):
         combo = getattr(self, "default_audio_preset_combo", None)
@@ -2703,6 +2953,10 @@ class MainWindow(QMainWindow):
 
     def _toggle_acoustic_smoothing(self, enabled: bool):
         self.curve_manager.config["acoustic_smoothing"] = enabled
+        self.curve_manager.save_config()
+
+    def _on_fan_change_interval_changed(self, seconds: int):
+        self.curve_manager.config["minimum_change_interval_seconds"] = int(seconds)
         self.curve_manager.save_config()
 
     def _toggle_sync_with_acer_mode(self, enabled: bool):
