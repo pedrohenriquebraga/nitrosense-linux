@@ -50,7 +50,18 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
-try:
+if __package__:
+    from .damx_core import DAMXHardwareController
+    from .damx_autoprofile import AppRuleManager, AppProfileWatcher
+    from .damx_games import find_installed_games
+    from .damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
+                                   get_last_loaded_output_preset, get_output_devices, get_default_output_device)
+    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, BUILTIN_CURVE_NAMES, DEFAULT_CURVE_NAME
+    from .damx_i18n import (
+        PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
+        translate, translate_widget_tree,
+    )
+else:
     from damx_core import DAMXHardwareController
     from damx_autoprofile import AppRuleManager, AppProfileWatcher
     from damx_games import find_installed_games
@@ -58,17 +69,6 @@ try:
                                  get_last_loaded_output_preset, get_output_devices, get_default_output_device)
     from damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, BUILTIN_CURVE_NAMES, DEFAULT_CURVE_NAME
     from damx_i18n import (
-        PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
-        translate, translate_widget_tree,
-    )
-except ImportError:
-    from .damx_core import DAMXHardwareController
-    from .damx_autoprofile import AppRuleManager, AppProfileWatcher
-    from .damx_games import find_installed_games
-    from .damx_easyeffects import (get_easyeffects_command, get_output_presets, load_output_preset,
-                                  get_last_loaded_output_preset, get_output_devices, get_default_output_device)
-    from .damx_fancurve import FanCurve, FanCurveManager, FanCurveWorker, BUILTIN_CURVE_NAMES, DEFAULT_CURVE_NAME
-    from .damx_i18n import (
         PRESET_EN_TO_PT, PRESET_PT_TO_EN, load_language, save_language,
         translate, translate_widget_tree,
     )
