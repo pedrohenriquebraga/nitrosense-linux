@@ -84,9 +84,21 @@ class DAMXHardwareController:
         return None
 
     def _find_power_supply_path(self) -> Optional[str]:
-        candidates = glob.glob("/sys/class/power_supply/A*/online") + glob.glob("/sys/class/power_supply/ADP*/online")
-        if candidates:
-            return candidates[0]
+        # Supply names vary across firmware (AC, ACAD, ADP1, USB_C, etc.).
+        for supply in sorted(glob.glob("/sys/class/power_supply/*")):
+            online = os.path.join(supply, "online")
+            if not os.path.isfile(online):
+                continue
+            try:
+                with open(os.path.join(supply, "type"), "r", encoding="utf-8") as f:
+                    supply_type = f.read().strip().lower()
+            except OSError:
+                supply_type = ""
+            name = os.path.basename(supply).lower()
+            if supply_type in {"mains", "usb", "usb_c", "usb_pd"} or any(
+                token in name for token in ("ac", "acad", "adp", "charger")
+            ):
+                return online
         return None
 
     def _find_battery_dir(self) -> Optional[str]:
@@ -132,14 +144,34 @@ class DAMXHardwareController:
         except Exception as ex:
             return False, f"Erro ao atualizar {label}: {ex}"
 
-    def is_on_ac(self) -> bool:
-        if self.power_supply_path and os.path.exists(self.power_supply_path):
+    def is_on_ac(self) -> Optional[bool]:
+        paths = []
+        for supply in sorted(glob.glob("/sys/class/power_supply/*")):
+            online = os.path.join(supply, "online")
+            if not os.path.isfile(online):
+                continue
             try:
-                with open(self.power_supply_path, "r") as f:
-                    return f.read().strip() == "1"
-            except Exception:
-                pass
-        return True
+                with open(os.path.join(supply, "type"), "r", encoding="utf-8") as f:
+                    supply_type = f.read().strip().lower()
+            except OSError:
+                supply_type = ""
+            name = os.path.basename(supply).lower()
+            if supply_type in {"mains", "usb", "usb_c", "usb_pd"} or any(
+                token in name for token in ("ac", "acad", "adp", "charger")
+            ):
+                paths.append(online)
+        self.power_supply_path = paths[0] if paths else None
+        if paths:
+            states = []
+            for path in paths:
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        states.append(f.read().strip() == "1")
+                except OSError:
+                    continue
+            if states:
+                return any(states)
+        return None
 
     def is_damx_daemon_active(self) -> bool:
         """Check if official DAMX daemon is currently running and responding."""
@@ -468,7 +500,13 @@ class DAMXHardwareController:
                         status = f.read().strip()
             except Exception:
                 pass
-        return {"capacity": capacity, "status": status, "on_ac": self.is_on_ac()}
+        on_ac = self.is_on_ac()
+        if on_ac is None:
+            if status.strip().lower() == "charging":
+                on_ac = True
+            elif status.strip().lower() == "discharging":
+                on_ac = False
+        return {"capacity": capacity, "status": status, "on_ac": on_ac}
 
     def get_system_usage(self) -> Dict[str, float]:
         """Return CPU and RAM usage percentages via psutil."""

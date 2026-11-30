@@ -1331,7 +1331,18 @@ class MainWindow(QMainWindow):
 
         self.hardware = DAMXHardwareController()
         self.rule_manager = AppRuleManager()
+        # The fallback at app startup is always balanced. Manual mode changes
+        # replace this value; automatic AC/battery switches never do.
+        self.rule_manager.config["default_profile"] = "balanced"
+        self.rule_manager.save_config()
         self.curve_manager = FanCurveManager()
+        # Start in the requested baseline mode. AC/battery automation can
+        # replace it on the first metrics refresh when that feature is enabled.
+        startup_ok, startup_msg = self.hardware.set_thermal_profile("balanced", allow_prompt=False)
+        if not startup_ok:
+            logger.warning("Could not apply balanced startup profile: %s", startup_msg)
+        elif self.curve_manager.config.get("manage_os_power_profile", False):
+            self.hardware.apply_cpu_tuning_for_profile("balanced", self.curve_manager.config)
         self.ui_language = load_language()
 
         self.bridge = WatcherBridge()
@@ -2177,70 +2188,40 @@ class MainWindow(QMainWindow):
         os_power_group = QGroupBox("CONTROLE DE PERFIL DE ENERGIA DO SISTEMA")
         op_layout = _group_layout(os_power_group, 10)
         op_sub = QLabel(
-            "Por padrão, o DAMX não altera os perfis de energia/desempenho do Linux "
-            "(power-profiles-daemon, EPP, Turbo Boost) — deixando o gerenciamento de "
-            "energia inteiramente nas mãos do usuário.\n"
-            "Habilite abaixo apenas se quiser que o app controle essas configurações automaticamente."
+            "A troca entre perfis de energia é controlada pela seção Energia Automática. "
+            "A opção abaixo habilita ajustes adicionais de EPP e Turbo Boost para o modo ativo."
         )
         op_sub.setStyleSheet("color: #8c95a6;")
         op_sub.setWordWrap(True)
         op_layout.addWidget(op_sub)
 
         self.manage_os_power_cb = QCheckBox(
-            "Permitir que o DAMX gerencie o perfil de energia do Linux (EPP, Turbo Boost, power-profiles-daemon)"
+            "Permitir que o DAMX ajuste EPP e Turbo Boost conforme o modo selecionado"
         )
         self.manage_os_power_cb.setToolTip(
-            "Quando desmarcado (padrão), o DAMX controla apenas as ventoinhas via curva acústica e NÃO toca\n"
-            "nos perfis de energia do Linux (powerprofilesctl, EPP, Turbo Boost, platform_profile).\n"
-            "O usuário pode continuar usando o KDE Power Management, TLP, auto-cpufreq, GNOME Power, etc."
+            "Controla os ajustes adicionais de CPU (EPP e Turbo Boost). A troca automática de perfil\n"
+            "entre tomada e bateria é ativada separadamente na seção Energia Automática."
         )
         self.manage_os_power_cb.setChecked(self.curve_manager.config.get("manage_os_power_profile", False))
         self.manage_os_power_cb.toggled.connect(self._on_manage_os_power_toggled)
         op_layout.addWidget(self.manage_os_power_cb)
         layout.addWidget(os_power_group)
 
-        # ── 2. Global performance mode ────────────────────────────────────────
-        prof_group = QGroupBox("MODO DE DESEMPENHO GLOBAL DO NOTEBOOK")
-        pg_layout = _group_layout(prof_group, 10)
-        pg_sub = QLabel("Selecione o modo padrão da plataforma quando nenhum aplicativo monitorado estiver aberto:")
-        pg_sub.setStyleSheet("color: #8c95a6;")
-        pg_sub.setWordWrap(True)
-        pg_layout.addWidget(pg_sub)
-
-        self.prof_btn_group = QButtonGroup(self)
-        prof_row = QHBoxLayout()
-        prof_row.setSpacing(16)
+        # ── 2. Automatic power policy (AC / Battery) ─────────────────────────
         self.radio_buttons: Dict[str, QRadioButton] = {}
-
         available = self.hardware.get_available_profiles()
-        current = self.hardware.get_current_profile()
-
-        for prof in available:
-            rb = QRadioButton(prof.capitalize())
-            if prof == current:
-                rb.setChecked(True)
-            self.prof_btn_group.addButton(rb)
-            rb.toggled.connect(lambda chk, p=prof: self._on_global_profile_selected(chk, p))
-            self.radio_buttons[prof] = rb
-            prof_row.addWidget(rb)
-        prof_row.addStretch()
-        pg_layout.addLayout(prof_row)
-        layout.addWidget(prof_group)
-
-        # ── 3. Auto-power (AC / Battery) ─────────────────────────────────────
         power_group = QGroupBox("ENERGIA AUTOMÁTICA (TOMADA VS. BATERIA)")
         pw_layout = _group_layout(power_group, 10)
-
-        # Groups gated by manage_os_power_profile
-        self._os_power_controlled_groups: List[QWidget] = [prof_group, power_group]
-        manage = self.curve_manager.config.get("manage_os_power_profile", False)
-        prof_group.setEnabled(manage)
-        power_group.setEnabled(manage)
 
         self.auto_power_cb = QCheckBox("Alternar modo automaticamente ao conectar/desconectar o carregador")
         self.auto_power_cb.setChecked(self.curve_manager.config.get("auto_power_switch", False))
         self.auto_power_cb.toggled.connect(self._on_power_settings_changed)
         pw_layout.addWidget(self.auto_power_cb)
+
+        self.power_auto_status_lbl = QLabel("Aguardando leitura da alimentação.")
+        self.power_auto_status_lbl.setStyleSheet("color: #8c95a6;")
+        self.power_auto_status_lbl.setWordWrap(True)
+        pw_layout.addWidget(self.power_auto_status_lbl)
 
         pw_row1 = QHBoxLayout()
         pw_row1.setSpacing(14)
@@ -2251,6 +2232,8 @@ class MainWindow(QMainWindow):
         self.ac_profile_combo = QComboBox()
         self.ac_profile_combo.addItems(available)
         saved_ac = self.curve_manager.config.get("ac_profile", "balanced")
+        if saved_ac not in available and available:
+            saved_ac = "balanced" if "balanced" in available else available[0]
         if saved_ac in available:
             self.ac_profile_combo.setCurrentText(saved_ac)
         self.ac_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
@@ -2263,6 +2246,8 @@ class MainWindow(QMainWindow):
         self.bat_profile_combo = QComboBox()
         self.bat_profile_combo.addItems(available)
         saved_bat = self.curve_manager.config.get("battery_profile", "quiet")
+        if saved_bat not in available and available:
+            saved_bat = "quiet" if "quiet" in available else available[0]
         if saved_bat in available:
             self.bat_profile_combo.setCurrentText(saved_bat)
         self.bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
@@ -2291,6 +2276,8 @@ class MainWindow(QMainWindow):
         self.low_bat_profile_combo = QComboBox()
         self.low_bat_profile_combo.addItems(available)
         saved_low_bat = self.curve_manager.config.get("low_battery_profile", "low-power")
+        if saved_low_bat not in available and available:
+            saved_low_bat = "low-power" if "low-power" in available else available[0]
         if saved_low_bat in available:
             self.low_bat_profile_combo.setCurrentText(saved_low_bat)
         self.low_bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
@@ -2697,13 +2684,10 @@ class MainWindow(QMainWindow):
         self._power_enforce_until = 0.0
         ok, msg = self.hardware.set_thermal_profile(profile)
         if ok:
+            self._remember_manual_profile(profile)
             if self.curve_manager.config.get("manage_os_power_profile", False):
                 self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
             self.status_label.setText(f"MODO: {profile.upper()}")
-            if profile in self.radio_buttons:
-                self.radio_buttons[profile].blockSignals(True)
-                self.radio_buttons[profile].setChecked(True)
-                self.radio_buttons[profile].blockSignals(False)
             self._sync_curve_ui_to_profile(profile)
         else:
             self._message("warning",  "Erro ao mudar modo", msg)
@@ -2768,21 +2752,6 @@ class MainWindow(QMainWindow):
         self.home_preset_lbl.setText(f"Curva Ativa: {preset_name}")
         self.sidebar_curve_lbl.setText(f"Curva: {preset_name}")
 
-    def _on_global_profile_selected(self, checked, profile):
-        if checked:
-            self._power_manual_override = True
-            self._power_enforce_until = 0.0
-            ok, msg = self.hardware.set_thermal_profile(profile)
-            if ok:
-                if self.curve_manager.config.get("manage_os_power_profile", False):
-                    self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
-                self.status_label.setText(f"MODO: {profile.upper()}")
-                if profile in self.mode_buttons:
-                    self.mode_buttons[profile].setChecked(True)
-                self._sync_curve_ui_to_profile(profile)
-            else:
-                self._message("warning",  "Erro ao mudar perfil", msg)
-
     def _on_bat_limiter_toggled(self, checked: bool):
         ok, msg = self.hardware.set_battery_limiter(checked)
         if not ok:
@@ -2823,9 +2792,12 @@ class MainWindow(QMainWindow):
             self.mode_buttons[curr_prof].setChecked(True)
 
         bat = self.hardware.get_battery_info()
-        on_ac = bat.get("on_ac", True)
+        on_ac = bat.get("on_ac")
         bat_pct = bat.get("capacity", 100)
-        self.power_badge.setText(f"⚡ {bat_pct}% AC" if on_ac else f"🔋 {bat_pct}%")
+        if on_ac is None:
+            self.power_badge.setText(f"⚡ {bat_pct}% — fonte desconhecida")
+        else:
+            self.power_badge.setText(f"⚡ {bat_pct}% AC" if on_ac else f"🔋 {bat_pct}%")
 
         self._evaluate_power_auto_switch(on_ac, bat_pct)
         curr_prof = self.hardware.get_current_profile()
@@ -2920,6 +2892,9 @@ class MainWindow(QMainWindow):
                 if restore != self._audio_current_preset:
                     self._apply_audio_preset(restore)
         else:
+            if previous_rule:
+                # The watcher restores default_profile after an app exits.
+                self._last_power_state = None
             self.matched_app_label.setText("Nenhum app monitorado em execução")
             self.matched_app_label.setStyleSheet("color: #8c95a6; font-style: italic;")
             self.home_app_lbl.setText("App Monitorado: Nenhum em execução")
@@ -3125,7 +3100,7 @@ class MainWindow(QMainWindow):
         cpu_temp: float,
         gpu_temp: float,
         fans: Dict[str, Any],
-        on_ac: bool,
+        on_ac: Optional[bool],
         bat_pct: int,
     ):
         try:
@@ -3198,8 +3173,7 @@ class MainWindow(QMainWindow):
     def _on_manage_os_power_toggled(self, enabled: bool):
         self.curve_manager.config["manage_os_power_profile"] = enabled
         self.curve_manager.save_config()
-        for grp in getattr(self, "_os_power_controlled_groups", []):
-            grp.setEnabled(enabled)
+        self.watcher.set_fan_config(self.curve_manager.config)
         self._last_power_state = None  # force re-evaluation on next tick
 
     def _on_power_settings_changed(self, *args):
@@ -3210,7 +3184,17 @@ class MainWindow(QMainWindow):
         self.curve_manager.config["low_battery_threshold"] = self.low_bat_thresh_spin.value()
         self.curve_manager.config["low_battery_profile"] = self.low_bat_profile_combo.currentText()
         self.curve_manager.save_config()
+        self.watcher.set_fan_config(self.curve_manager.config)
         self._last_power_state = None
+        battery = self.hardware.get_battery_info()
+        self._evaluate_power_auto_switch(battery.get("on_ac"), int(battery.get("capacity", 100)))
+
+    def _remember_manual_profile(self, profile: str):
+        """Remember the user's explicit mode choice as the app-rule fallback."""
+        if profile not in self.hardware.get_available_profiles():
+            return
+        self.rule_manager.config["default_profile"] = profile
+        self.rule_manager.save_config()
 
     def _on_eco_cooldown_settings_changed(self, *args):
         self.curve_manager.config["postgame_cooldown_enabled"] = self.postgame_cb.isChecked()
@@ -3229,18 +3213,16 @@ class MainWindow(QMainWindow):
     def _apply_profile_and_sync(
         self, profile: str, notify_msg: Optional[str] = None, allow_prompt: bool = True
     ) -> bool:
-        ok, _ = self.hardware.set_thermal_profile(profile, allow_prompt=allow_prompt)
+        ok, msg = self.hardware.set_thermal_profile(profile, allow_prompt=allow_prompt)
         if not ok:
+            self._last_profile_apply_error = msg
             return False
+        self._last_profile_apply_error = ""
         if self.curve_manager.config.get("manage_os_power_profile", False):
             self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
         self.status_label.setText(f"MODO: {profile.upper()}")
         if profile in self.mode_buttons:
             self.mode_buttons[profile].setChecked(True)
-        if profile in self.radio_buttons:
-            self.radio_buttons[profile].blockSignals(True)
-            self.radio_buttons[profile].setChecked(True)
-            self.radio_buttons[profile].blockSignals(False)
         self._sync_curve_ui_to_profile(profile)
         if (
             notify_msg
@@ -3255,12 +3237,22 @@ class MainWindow(QMainWindow):
             )
         return True
 
-    def _evaluate_power_auto_switch(self, on_ac: bool, bat_pct: int):
+    def _evaluate_power_auto_switch(self, on_ac: Optional[bool], bat_pct: int):
         cfg = self.curve_manager.config
-        if not cfg.get("manage_os_power_profile", False) or not cfg.get("auto_power_switch", False):
+        if not cfg.get("auto_power_switch", False):
             self._last_power_state = None
+            if hasattr(self, "power_auto_status_lbl"):
+                self.power_auto_status_lbl.setText("Troca automática desativada.")
             return
         if self._active_app_rule is not None or self.curve_worker.override_preset_name:
+            self._last_power_state = None
+            if hasattr(self, "power_auto_status_lbl"):
+                self.power_auto_status_lbl.setText("Aguardando o app monitorado terminar para aplicar o perfil de energia.")
+            return
+
+        if on_ac is None:
+            self._last_power_state = None
+            self.power_auto_status_lbl.setText("Não foi possível detectar se o notebook está na tomada ou na bateria.")
             return
 
         threshold = int(cfg.get("low_battery_threshold", 25))
@@ -3279,23 +3271,30 @@ class MainWindow(QMainWindow):
 
         if state != self._last_power_state:
             is_initial = self._last_power_state is None
-            self._last_power_state = state
             self._power_manual_override = False
-            # Enforce target for 8s after AC/battery transition so OS/BIOS/daemon events can't revert it
-            self._power_enforce_until = time.monotonic() + 8.0
+            applied = True
             if self.hardware.get_current_profile() != target_profile:
-                self._apply_profile_and_sync(
+                applied = self._apply_profile_and_sync(
                     target_profile,
                     notify_msg=None if is_initial else reason,
                     allow_prompt=False,
                 )
+            if applied:
+                self._last_power_state = state
+                # Enforce target briefly after a source transition so OS or firmware events do not revert it.
+                self._power_enforce_until = time.monotonic() + 8.0
+                self.power_auto_status_lbl.setText(reason)
+            else:
+                self._last_power_state = None  # retry on the next metrics refresh
+                self.power_auto_status_lbl.setText(f"Não foi possível aplicar {target_profile}: {self._last_profile_apply_error}")
         elif not self._power_manual_override and time.monotonic() < self._power_enforce_until:
             if self.hardware.get_current_profile() != target_profile:
-                self._apply_profile_and_sync(
+                if not self._apply_profile_and_sync(
                     target_profile,
                     notify_msg=None,
                     allow_prompt=False,
-                )
+                ):
+                    self.power_auto_status_lbl.setText(f"Não foi possível aplicar {target_profile}: {self._last_profile_apply_error}")
 
     def _init_tray(self):
         app_icon = self._create_app_icon()
@@ -3388,6 +3387,7 @@ class MainWindow(QMainWindow):
         self._power_manual_override = True
         self._power_enforce_until = 0.0
         if self._apply_profile_and_sync(profile, notify_msg=f"Modo alterado para {label}"):
+            self._remember_manual_profile(profile)
             self._refresh_metrics()
 
     def _on_tray_preset_selected(self, preset_name: str):
