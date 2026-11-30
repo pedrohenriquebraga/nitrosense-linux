@@ -1,117 +1,143 @@
-# DAMX - Gerenciador de Perfis, Fans e Curvas Térmicas
+# DAMX Profile Manager
 
-Gerenciador independente de perfis de energia, ventoinhas e curvas térmicas para notebooks **Acer Nitro e Predator** no Linux. Pode usar o driver Linuwu-Sense incluído ou interoperar com o daemon DAMX quando ele estiver instalado.
+Gerenciador para notebooks Acer Nitro e Predator com Linux. Reúne controle de ventoinhas, curvas térmicas, perfis de energia por aplicativo e monitoramento de temperaturas em uma interface gráfica e em uma CLI.
 
----
+O projeto foi inspirado no [DAMX — Div Acer Manager Max](https://github.com/PXDiv/Div-Acer-Manager-Max), de PXDiv. O Profile Manager é distribuído como projeto independente e inclui o driver Linuwu-Sense usado para acessar os controles de hardware compatíveis.
 
-## 🚀 Funcionalidades
+> **Compatibilidade:** o único equipamento e ambiente em que este projeto foi testado até agora está descrito em [Sistema testado](#sistema-testado). Outros modelos Acer, kernels e distribuições podem não expor as mesmas interfaces de hardware.
 
-### 1. Curva de Fan Personalizável (Custom Fan Curves) & Conforto Acústico
-- **Editor Visual Interativo:** Gráfico com visual escuro Acer Predator/Nitro mostrando Temperatura (°C) vs Velocidade da Fan (%).
-- **Marcador em Tempo Real:** Mostra ao vivo no gráfico a temperatura exata da CPU e da GPU.
-- **Presets de Conforto Audível (Velocidade Constante / Anti-Oscilação):**
-  - `Acústica Constante (Platô)`: Mantém patamares fixos amplos (ex: ~25-28% de 40°C até 65°C, e ~45-48% até 80°C). Elimina o ruído oscilante/pulsante (efeito "montanha-russa") que mais incomoda o ouvido humano.
-  - `Escritório Contínuo (Steady Silent)`: Rotação ultrassilenciosa uniforme (20-22%) sem disparos repentinos, ideal para biblioteca, reuniões e uso noturno.
-  - `Gaming Estável (Sem Pulsos)`: Mantém fluxo de ar firme (~55-58%) durante as partidas, evitando acelerações e desacelerações entre telas de carregamento e cenas de ação.
-  - `Personalizado`: Permite adicionar, remover e editar pontos de temperatura e velocidade livremente.
-- **Amortecimento Acústico (Slew-Rate Damping & Decay Delay):** Suaviza as transições de aceleração e sustenta a velocidade por alguns segundos antes de desacelerar, impedindo que a fan fique subindo e descendo em picos curtos de CPU.
+## Funcionalidades
 
-### 2. Perfis de Desempenho Automáticos por Aplicativo (Auto App Profiles)
-- Monitora os processos do sistema em tempo real com baixo uso de CPU.
-- Ao abrir jogos ou apps cadastrados (**Steam**, jogos específicos, **Blender**, **OBS**, **VS Code**), aplica automaticamente o perfil de desempenho associado (ex: `balanced-performance` ou `turbo`).
-- Possibilidade de definir também velocidades customizadas de ventoinha para o app.
-- Ao fechar o aplicativo, o perfil anterior é restaurado automaticamente.
+### Curvas térmicas das ventoinhas
 
-### 3. Controle Individual de Velocidade das Fans (CPU e GPU Independentes)
-- Permite ajustar a ventoinha da **CPU (0-100%)** e da **GPU (0-100%)** de forma independente.
-- Modo de sincronização opcional (para mover ambos os sliders juntos).
-- Modos rápidos: **Automático (Auto)**, **Máximo (100% Turbo)** e **Personalizado**.
-- Medição em tempo real de **RPM** e **temperaturas** de CPU e GPU.
+O controlador aplica uma curva de temperatura para velocidade, com interpolação entre os pontos, histerese e amortecimento das mudanças para evitar oscilações rápidas. É possível editar a curva **Personalizado**, definir um teto acústico e ativar ou pausar o controle dinâmico.
 
----
+Os nomes abaixo são os nomes usados atualmente no aplicativo:
 
-## Instalação independente
+| Curva | Comportamento aproximado |
+| --- | --- |
+| **Eco** | Mantém velocidades baixas em temperaturas moderadas e aumenta a rotação progressivamente quando o notebook aquece. |
+| **Silenciosa** | Prioriza ruído baixo em tarefas leves, com aumento gradual conforme a temperatura sobe. |
+| **Normal** | Equilibra ruído e refrigeração para uso cotidiano. |
+| **Desempenho** | Mantém uma rotação maior e acelera mais cedo sob carga. |
+| **Turbo** | Prioriza refrigeração, com rotação alta desde temperaturas mais baixas. |
+| **Personalizado** | Permite definir os próprios pontos de temperatura e velocidade. |
 
-Este repositório inclui os módulos Python, os recursos gráficos e o código-fonte do driver Linuwu-Sense. Execute o setup na raiz deste diretório para abrir o menu de instalação, desinstalação e reinstalação:
+Os valores das curvas predefinidas podem mudar entre versões; a curva **Personalizado** é editável pelo usuário. A porcentagem representa o comando enviado ao hardware; a velocidade real depende do notebook, do firmware e do controle embarcado (EC). As curvas não garantem um nível específico de ruído ou temperatura.
+
+### Controle e monitoramento
+
+- Ajuste manual da ventoinha da CPU e da GPU, separadamente ou em conjunto quando o hardware oferece os controles necessários.
+- Exibição de temperatura e RPM quando os sensores correspondentes estão disponíveis no sistema.
+- Seleção manual de perfis térmicos Acer, como Eco, Silencioso, Equilibrado, Desempenho e Turbo, conforme os modos expostos pelo kernel e pelo modelo.
+- Integração opcional com o daemon DAMX. O aplicativo também pode usar diretamente as interfaces do driver, sem instalar o daemon.
+
+### Perfis por aplicativo e energia
+
+- Monitora processos configurados pelo usuário e pode associar a eles um perfil térmico e uma curva de ventoinha.
+- Ao encerrar o aplicativo monitorado, restaura o perfil padrão definido nas regras.
+- Opcionalmente, troca o perfil ao conectar à tomada, usar a bateria ou atingir o limite de bateria configurado.
+- O gerenciamento de CPU é opcional e pode ajustar Turbo Boost, EPP e limite de desempenho. Ele vem desativado por padrão.
+
+### Interface, CLI e KDE
+
+- Aplicativo gráfico em PyQt6, bandeja do sistema e inicialização automática opcionais.
+- CLI para consultar o estado, selecionar curvas, trocar perfil e cadastrar regras de aplicativos.
+- Plasmoid opcional para o KDE Plasma.
+
+## Requisitos
+
+- Linux em notebook Acer com as interfaces de hardware compatíveis.
+- Python 3.10 ou mais recente, PyQt6 com QtNetwork e `psutil` para o monitoramento de processos.
+- Para compilar o driver incluído: `make`, compilador C e os headers correspondentes ao kernel em execução.
+- Em kernels que exigem assinatura de módulos, o módulo externo pode não carregar sem assinatura apropriada. Consulte a configuração de Secure Boot e assinatura da sua distribuição.
+
+O instalador configura os componentes do usuário e pede privilégios administrativos para regras de hardware e, se escolhido, para o driver. A instalação do driver é opcional se já houver um driver compatível.
+
+## Instalação, remoção e reinstalação
+
+Na pasta do projeto, execute:
 
 ```bash
 ./install.sh
 ```
 
-O instalador copia os módulos Python, o driver e recursos deste projeto para `~/.local/share/damx-profile-manager`, cria os comandos `damx-manager` e `damx-profile` e configura o acesso ao hardware Acer. A instalação do driver é opcional; use `--skip-driver` para ignorá-la. A compilação exige `make`, compilador C e os headers correspondentes ao kernel em execução. Em kernels que exigem assinatura de módulos, inicialize um kernel que aceite módulos externos antes de instalar. PyQt6 é uma dependência do sistema (`python3-pyqt6`).
+O setup apresenta um menu para:
 
-Também é possível escolher a ação diretamente: `./install.sh --install`, `./install.sh --uninstall` ou `./install.sh --reinstall`. `--non-interactive` instala sem abrir o menu e aceita os padrões do setup.
+1. Instalar ou atualizar o aplicativo.
+2. Desinstalar o aplicativo e o driver Linuwu-Sense.
+3. Reinstalar, removendo a instalação atual antes de instalar novamente.
+4. Sair.
 
-O driver também pode ser instalado ou removido separadamente:
+Também é possível selecionar a ação pela linha de comando:
 
 ```bash
-sudo bash drivers/install-driver.sh
-sudo bash drivers/install-driver.sh --uninstall
+./install.sh --install
+./install.sh --uninstall
+./install.sh --reinstall
 ```
 
-O DAMX-Daemon é opcional. Sem ele, o Profile Manager controla diretamente as interfaces de hardware expostas pelo kernel e continua funcionando sem a instalação da suíte DAMX original.
+Use `--skip-driver` para não compilar o driver. `--no-autostart` e `--no-plasmoid` desativam essas opções durante a instalação. `--non-interactive` ou `-y` executa a instalação sem o menu e aceita as respostas padrão.
 
-## 🖥️ Como Abrir a Interface Gráfica (GUI)
+O instalador cria os comandos `damx-manager` e `damx-profile`. Se o usuário for adicionado ao grupo `linuwu_sense`, encerre a sessão e entre novamente para que as novas permissões sejam aplicadas.
 
-Execute no terminal:
+Para instalar ou remover somente o driver:
+
 ```bash
-python3 damx_gui.py
+sudo ./drivers/install-driver.sh
+sudo ./drivers/install-driver.sh --uninstall
 ```
-Ou após rodar o `setup_extension.sh`:
+
+## Uso
+
+Abra a interface gráfica pelo menu de aplicativos ou execute:
+
 ```bash
 damx-manager
 ```
-(Ou localize **"DAMX Profile & Fans"** no menu de aplicativos do seu sistema).
 
----
-
-## ⚡ Linha de Comando (CLI)
-
-Você também pode gerenciar tudo via terminal através de `damx_cli.py`:
+Exemplos da CLI:
 
 ```bash
-# Ver status atual (perfis, fans, temps e curvas)
-python3 damx_cli.py status
-
-# Ver status da curva de fans
-python3 damx_cli.py curve status
-
-# Mudar preset da curva de fans (Acústica Constante (Platô), Escritório Contínuo (Steady Silent), Gaming Estável (Sem Pulsos), Personalizado)
-python3 damx_cli.py curve preset --name "Acústica Constante (Platô)"
-
-# Ativar / Desativar curva de fans dinâmica
-python3 damx_cli.py curve enable
-python3 damx_cli.py curve disable
-
-# Ajustar velocidades individuais das fans (ex: CPU 50%, GPU 80%)
-python3 damx_cli.py set-fan --cpu 50 --gpu 80
-
-# Voltar fans para modo automático
-python3 damx_cli.py set-fan --auto
-
-# Ativar modo máximo (100% nas duas ventoinhas)
-python3 damx_cli.py set-fan --max
-
-# Mudar modo de performance global
-python3 damx_cli.py set-profile balanced-performance
-
-# Listar aplicativos cadastrados no monitor
-python3 damx_cli.py list-apps
-
-# Adicionar uma nova regra para jogo/aplicativo
-python3 damx_cli.py add-app "Cyberpunk" "cyberpunk2077" "balanced-performance" --fan-control --cpu 80 --gpu 90
-
-# Executar monitor de processos em segundo plano (modo daemon)
-python3 damx_cli.py daemon
+damx-profile status
+damx-profile curve status
+damx-profile curve preset --name "Silenciosa"
+damx-profile curve enable
+damx-profile curve disable
+damx-profile set-profile balanced-performance
+damx-profile list-apps
+damx-profile add-app "Cyberpunk" cyberpunk2077 balanced-performance --curve Turbo
 ```
 
----
+Para executar o monitor de processos e curvas no terminal:
 
-## 📁 Arquivos da Solução
+```bash
+damx-profile daemon
+```
 
-- `damx_gui.py`: interface gráfica PyQt6 com editor de curvas, controles de ventoinha e regras de aplicativos.
-- `damx_core.py`: controlador de hardware; acessa interfaces sysfs e o socket DAMX quando disponível.
-- `damx_cli.py`: utilitário de linha de comando.
-- `drivers/Linuwu-Sense/`: código-fonte, licença e Makefile do driver incluído.
-- `drivers/install-driver.sh`: instalação e remoção independente do módulo de kernel.
-- `install.sh`: instalação standalone da aplicação, permissões de hardware e driver opcional.
+Os dados e configurações do usuário ficam em `~/.config/damx/`.
+
+## Sistema testado
+
+Este é o único sistema em que o DAMX Profile Manager foi testado até o momento:
+
+| Componente | Sistema de teste |
+| --- | --- |
+| Notebook | Acer Nitro ANV15-51, firmware V1.60 |
+| Sistema operacional | CachyOS Linux (rolling) |
+| Kernel | `7.3.6-3-cachyos` |
+| Ambiente gráfico | KDE Plasma 6.8.3 em sessão Wayland |
+| CPU | Intel Core i5-13420H, 13ª geração |
+| Gráficos integrados | Intel UHD Graphics (Raptor Lake-P) |
+| GPU dedicada | NVIDIA GeForce RTX 3050 Laptop GPU, 6 GB |
+| Python / Qt | Python 3.14.10 / Qt 6.12.1 |
+
+O dispositivo NVIDIA foi detectado no barramento PCI, mas o driver NVIDIA não estava ativo durante a identificação do sistema. Portanto, leitura de sensores e controle térmico da GPU dedicada não estão confirmados nesse ambiente.
+
+## Aviso e isenção de responsabilidade
+
+Este software e o driver incluído são fornecidos **“no estado em que se encontram”**, sem garantias de funcionamento, compatibilidade, segurança ou adequação a um uso específico. O controle de ventoinhas e perfis acessa interfaces de baixo nível do firmware e do kernel; resultados variam conforme modelo, BIOS/UEFI, kernel e configuração do sistema.
+
+Alterar a velocidade das ventoinhas ou os limites de energia pode elevar temperaturas, causar instabilidade, reduzir o desempenho, provocar desligamentos térmicos ou, em condições inadequadas, contribuir para danos ao equipamento. Monitore as temperaturas, mantenha os mecanismos de proteção do sistema e interrompa o uso se notar comportamento anormal. O usuário é responsável por avaliar os riscos e por quaisquer alterações feitas no próprio equipamento. Os autores e contribuidores não se responsabilizam por danos, perda de dados ou outros prejuízos decorrentes do uso ou da impossibilidade de uso deste software.
+
+O driver Linuwu-Sense mantém a licença e os avisos de autoria distribuídos em [`drivers/Linuwu-Sense/LICENSE`](drivers/Linuwu-Sense/LICENSE) e [`drivers/Linuwu-Sense/README.md`](drivers/Linuwu-Sense/README.md).

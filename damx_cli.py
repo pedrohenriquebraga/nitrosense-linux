@@ -72,7 +72,7 @@ def cmd_curve(args, hw, rm, fcm):
         cfg = fcm.config
         print("=== Status da Curva de Fans ===")
         print(f"Ativada: {'Sim' if cfg.get('enabled') else 'Não'}")
-        preset = cfg.get("selected_preset_cpu", "Acústica Constante (Platô)")
+        preset = cfg.get("selected_preset_cpu", "Silenciosa")
         print(f"Preset Atual: {preset}")
         curve = fcm.get_curve(preset)
         print("Pontos da Curva (Temp -> Fan %):")
