@@ -1,4 +1,4 @@
-# DAMX Profile Manager
+# Nitrosense Linux
 
 Gerenciador para notebooks Acer Nitro e Predator com Linux. Reúne controle de ventoinhas, curvas térmicas, perfis de energia por aplicativo e monitoramento de temperaturas em uma interface gráfica e em uma CLI.
 
