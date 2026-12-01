@@ -430,6 +430,12 @@ install_application_files() {
     if [ -d "${SCRIPT_DIR}/plasmoid" ]; then
         rm -rf "${APP_DIR}/plasmoid"
         cp -a "${SCRIPT_DIR}/plasmoid" "${APP_DIR}/plasmoid"
+        # Plasma's executable data source does not inherit a reliable PATH
+        # from graphical login sessions. Embed this user's launcher path.
+        local widget_qml="${APP_DIR}/plasmoid/com.damx.nitrosense/contents/ui/main.qml"
+        if [ -f "$widget_qml" ]; then
+            sed -i "s|property string managerCommand: \"damx-manager\"|property string managerCommand: \"${REAL_HOME}/.local/bin/damx-manager\"|" "$widget_qml"
+        fi
     fi
     if [ -d "${SCRIPT_DIR}/drivers" ]; then
         rm -rf "${APP_DIR}/drivers"

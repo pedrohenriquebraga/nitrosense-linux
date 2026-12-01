@@ -162,7 +162,7 @@
   "manage_os_power_profile": false,
   "auto_power_switch": false,
   "ac_profile": "balanced",
-  "battery_profile": "quiet",
+  "battery_profile": "low-power",
   "low_battery_switch": true,
   "low_battery_threshold": 25,
   "low_battery_profile": "low-power",

@@ -29,15 +29,47 @@ if "--set-mode" in sys.argv:
                 _s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 _s.settimeout(1.5)
                 _s.connect(_sock_path)
-                _s.sendall(f"SET_MODE:{_target_mode}".encode("utf-8"))
-                try:
-                    _s.recv(16)
-                except Exception:
-                    pass
+                _s.sendall(f"SET_MODE:{_target_mode}\n".encode("utf-8"))
+                _reply = _s.recv(512).decode("utf-8", errors="replace").strip()
                 _s.close()
-                sys.exit(0)
+                if _reply.startswith("OK:"):
+                    print(_reply)
+                    sys.exit(0)
+                print(_reply.removeprefix("ERR:") or "Falha ao aplicar o modo.", file=sys.stderr)
+                sys.exit(1)
             except Exception:
                 pass
+
+        # The widget command must also finish when the GUI is not running.
+        # Apply the profile directly instead of starting a long-lived GUI
+        # process that leaves Plasma's executable data source waiting forever.
+        if _target_mode:
+            try:
+                from damx_core import DAMXHardwareController
+                from damx_autoprofile import AppRuleManager
+
+                _hardware = DAMXHardwareController()
+                if _hardware.is_on_ac() is False and _target_mode in {
+                    "quiet", "balanced-performance", "performance", "turbo"
+                }:
+                    print("ERR:Este modo não está disponível na bateria.", file=sys.stderr)
+                    sys.exit(1)
+                _ok, _message = _hardware.set_thermal_profile(_target_mode)
+                if not _ok:
+                    print(f"ERR:{_message}", file=sys.stderr)
+                    sys.exit(1)
+                try:
+                    _rules = AppRuleManager()
+                    if _target_mode in _hardware.get_available_profiles():
+                        _rules.config["default_profile"] = _target_mode
+                        _rules.save_config()
+                except Exception:
+                    pass
+                print(f"OK:{_target_mode}")
+                sys.exit(0)
+            except Exception as _error:
+                print(f"ERR:{_error}", file=sys.stderr)
+                sys.exit(1)
 
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -78,6 +110,7 @@ else:
     )
 
 logger = logging.getLogger("DAMX-GUI")
+BATTERY_RESTRICTED_MODES = frozenset({"quiet", "balanced-performance", "performance", "turbo"})
 
 
 def _ui_language() -> str:
@@ -1373,6 +1406,8 @@ class MainWindow(QMainWindow):
         self._cpu_temp_sum: float = 0.0
         self._gpu_temp_sum: float = 0.0
         self._temp_samples: int = 0
+        self._fan_zero_since: Dict[str, Optional[float]] = {"CPU": None, "GPU": None}
+        self._prediction_test: Optional[Dict[str, Any]] = None
         self.session_mode_seconds: Dict[str, float] = {}
         self._last_stats_ts: float = time.monotonic()
         self._last_power_state: Optional[str] = None
@@ -1726,6 +1761,17 @@ class MainWindow(QMainWindow):
         self.home_cap_lbl.setStyleSheet("color: #00c8ff; font-weight: 700; font-size: 11px;")
         qc_layout.addWidget(self.home_cap_lbl)
 
+        self.home_prediction_lbl = QLabel("Previsão térmica: aguardando tendência")
+        self.home_prediction_lbl.setStyleSheet("color: #8c95a6; font-weight: 700; font-size: 11px;")
+        self.home_prediction_lbl.setWordWrap(True)
+        qc_layout.addWidget(self.home_prediction_lbl)
+
+        self.home_fan_warning_lbl = QLabel("")
+        self.home_fan_warning_lbl.setStyleSheet("color: #ff5252; font-weight: 800; font-size: 11px;")
+        self.home_fan_warning_lbl.setWordWrap(True)
+        self.home_fan_warning_lbl.hide()
+        qc_layout.addWidget(self.home_fan_warning_lbl)
+
         self.home_sys_lbl = QLabel("CPU: --%  |  RAM: --%  |  Bateria: --%")
         self.home_sys_lbl.setStyleSheet("color: #d8dde6; font-weight: 700; font-size: 11px;")
         self.home_sys_lbl.setWordWrap(True)
@@ -1858,12 +1904,34 @@ class MainWindow(QMainWindow):
 
         self.predictive_fan_cb = QCheckBox("Antecipar aumento de temperatura (somente Desempenho/Turbo)")
         self.predictive_fan_cb.setToolTip(
-            "Prevê uma subida curta após detectar aumento contínuo da temperatura. "
+            "Estima a tendência usando várias leituras recentes para filtrar oscilações. "
+            "Prevê uma subida curta e limitada após detectar aquecimento contínuo. "
             "A previsão é limitada e só atua nas curvas de Desempenho/Turbo."
         )
         self.predictive_fan_cb.setChecked(self.curve_manager.config.get("predictive_fan_enabled", True))
         self.predictive_fan_cb.toggled.connect(self._toggle_predictive_fan)
         layout.addWidget(self.predictive_fan_cb)
+
+        prediction_test_group = QGroupBox("TESTE COMPARATIVO DA PREVISÃO")
+        prediction_test_layout = QHBoxLayout(prediction_test_group)
+        self.prediction_test_duration_spin = QSpinBox()
+        self.prediction_test_duration_spin.setRange(30, 600)
+        self.prediction_test_duration_spin.setValue(60)
+        self.prediction_test_duration_spin.setSuffix(" s por etapa")
+        prediction_test_layout.addWidget(QLabel("Duração:"))
+        prediction_test_layout.addWidget(self.prediction_test_duration_spin)
+        self.prediction_test_start_btn = QPushButton("Iniciar comparação")
+        self.prediction_test_start_btn.setProperty("class", "cyanVivid")
+        self.prediction_test_start_btn.clicked.connect(self._start_prediction_test)
+        prediction_test_layout.addWidget(self.prediction_test_start_btn)
+        self.prediction_test_stop_btn = QPushButton("Parar teste")
+        self.prediction_test_stop_btn.setEnabled(False)
+        self.prediction_test_stop_btn.clicked.connect(self._stop_prediction_test)
+        prediction_test_layout.addWidget(self.prediction_test_stop_btn)
+        self.prediction_test_status_lbl = QLabel("Compara quatro etapas alternadas e ignora os primeiros 10 s de cada etapa.")
+        self.prediction_test_status_lbl.setWordWrap(True)
+        prediction_test_layout.addWidget(self.prediction_test_status_lbl, 1)
+        layout.addWidget(prediction_test_group)
 
         # Fan Curve Plot
         self.curve_plot = FanCurvePlotWidget(self)
@@ -2269,12 +2337,22 @@ class MainWindow(QMainWindow):
         pw_row1.addWidget(bat_lbl)
 
         self.bat_profile_combo = QComboBox()
-        self.bat_profile_combo.addItems(available)
-        saved_bat = self.curve_manager.config.get("battery_profile", "quiet")
-        if saved_bat not in available and available:
-            saved_bat = "quiet" if "quiet" in available else available[0]
-        if saved_bat in available:
+        battery_profiles = [
+            profile for profile in available
+            if profile.strip().lower() not in BATTERY_RESTRICTED_MODES
+        ]
+        self.bat_profile_combo.addItems(battery_profiles)
+        if not battery_profiles:
+            self.bat_profile_combo.addItem("Nenhum perfil de bateria compatível")
+            self.bat_profile_combo.setEnabled(False)
+        saved_bat = self.curve_manager.config.get("battery_profile", "low-power")
+        if saved_bat not in battery_profiles and battery_profiles:
+            saved_bat = "low-power" if "low-power" in battery_profiles else (
+                "balanced" if "balanced" in battery_profiles else battery_profiles[0]
+            )
+        if saved_bat in battery_profiles:
             self.bat_profile_combo.setCurrentText(saved_bat)
+        self.curve_manager.config["battery_profile"] = saved_bat if battery_profiles else ""
         self.bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
         pw_row1.addWidget(self.bat_profile_combo, 1)
         pw_layout.addLayout(pw_row1)
@@ -2299,12 +2377,19 @@ class MainWindow(QMainWindow):
         pw_row2.addWidget(arrow_lbl)
 
         self.low_bat_profile_combo = QComboBox()
-        self.low_bat_profile_combo.addItems(available)
+        self.low_bat_profile_combo.addItems(battery_profiles)
+        if not battery_profiles:
+            self.low_bat_profile_combo.addItem("Nenhum perfil de bateria compatível")
+            self.low_bat_profile_combo.setEnabled(False)
         saved_low_bat = self.curve_manager.config.get("low_battery_profile", "low-power")
-        if saved_low_bat not in available and available:
-            saved_low_bat = "low-power" if "low-power" in available else available[0]
-        if saved_low_bat in available:
+        if saved_low_bat not in battery_profiles and battery_profiles:
+            saved_low_bat = "low-power" if "low-power" in battery_profiles else (
+                "balanced" if "balanced" in battery_profiles else battery_profiles[0]
+            )
+        if saved_low_bat in battery_profiles:
             self.low_bat_profile_combo.setCurrentText(saved_low_bat)
+        self.curve_manager.config["low_battery_profile"] = saved_low_bat if battery_profiles else ""
+        self.curve_manager.save_config()
         self.low_bat_profile_combo.currentTextChanged.connect(self._on_power_settings_changed)
         pw_row2.addWidget(self.low_bat_profile_combo, 1)
         pw_layout.addLayout(pw_row2)
@@ -2939,16 +3024,22 @@ class MainWindow(QMainWindow):
             self._update_preset_info_text(synced)
 
     def _on_header_mode_clicked(self, profile: str):
+        if self.hardware.is_on_ac() is False and profile.strip().lower() in BATTERY_RESTRICTED_MODES:
+            if hasattr(self, "power_auto_status_lbl"):
+                self.power_auto_status_lbl.setText("Este modo não está disponível nos atalhos enquanto o notebook está na bateria.")
+            return
         self._power_manual_override = True
         self._power_enforce_until = 0.0
         ok, msg = self.hardware.set_thermal_profile(profile)
         if ok:
             self._remember_manual_profile(profile)
+            self._remember_power_state_for_manual_override()
             if self.curve_manager.config.get("manage_os_power_profile", False):
                 self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
             self.status_label.setText(f"MODO: {profile.upper()}")
             self._sync_curve_ui_to_profile(profile)
         else:
+            self._power_manual_override = False
             self._message("warning",  "Erro ao mudar modo", msg)
 
     def _toggle_curve_enabled(self, enabled: bool):
@@ -2971,6 +3062,130 @@ class MainWindow(QMainWindow):
     def _toggle_predictive_fan(self, enabled: bool):
         self.curve_manager.config["predictive_fan_enabled"] = bool(enabled)
         self.curve_manager.save_config()
+
+    def _start_prediction_test(self):
+        if not self.curve_manager.config.get("enabled", False):
+            self.prediction_test_status_lbl.setText("Ative a curva dinâmica antes de iniciar a comparação.")
+            return
+        profile = (self.hardware.get_current_profile() or "").strip().lower()
+        selected_curve = self.curve_manager.config.get("selected_preset_cpu", "")
+        performance_mode = profile in ("balanced-performance", "performance", "turbo") or selected_curve in ("Desempenho", "Turbo")
+        if not performance_mode:
+            self.prediction_test_status_lbl.setText("Ative o modo Desempenho/Turbo para iniciar a comparação.")
+            return
+
+        duration = self.prediction_test_duration_spin.value()
+        snapshot = self.curve_worker.get_status_snapshot()
+        self._prediction_test = {
+            "phases": ["off", "on", "on", "off"],
+            "phase_index": 0,
+            "phase": "off",
+            "phase_started": time.monotonic(),
+            "duration": duration,
+            "original_enabled": bool(self.curve_manager.config.get("predictive_fan_enabled", True)),
+            "results": {},
+            "stats": self._new_prediction_test_stats(snapshot.get("command_count", 0)),
+        }
+        self._set_prediction_test_option(False)
+        self.predictive_fan_cb.setEnabled(False)
+        self.prediction_test_start_btn.setEnabled(False)
+        self.prediction_test_stop_btn.setEnabled(True)
+        self.prediction_test_status_lbl.setText(f"Etapa 1/4: previsão desligada — {duration} s")
+
+    @staticmethod
+    def _new_prediction_test_stats(command_start: int) -> Dict[str, Any]:
+        return {
+            "cpu_sum": 0.0, "cpu_samples": 0,
+            "gpu_sum": 0.0, "gpu_samples": 0,
+            "command_start": int(command_start), "commands": 0,
+        }
+
+    def _set_prediction_test_option(self, enabled: bool):
+        self.curve_manager.config["predictive_fan_enabled"] = bool(enabled)
+        self.curve_manager.save_config()
+        self.predictive_fan_cb.blockSignals(True)
+        self.predictive_fan_cb.setChecked(bool(enabled))
+        self.predictive_fan_cb.blockSignals(False)
+
+    def _stop_prediction_test(self):
+        if self._prediction_test is None:
+            return
+        self._finish_prediction_test(completed=False)
+
+    def _finish_prediction_test(self, completed: bool):
+        test = self._prediction_test
+        if test is None:
+            return
+        self._set_prediction_test_option(test["original_enabled"])
+        self._prediction_test = None
+        self.predictive_fan_cb.setEnabled(True)
+        self.prediction_test_start_btn.setEnabled(True)
+        self.prediction_test_stop_btn.setEnabled(False)
+        if not completed:
+            self.prediction_test_status_lbl.setText("Teste interrompido; configuração original restaurada.")
+            return
+
+        off = test["results"].get("off", {})
+        on = test["results"].get("on", {})
+        def average(stats: Dict[str, Any], sensor: str) -> str:
+            count = stats.get(f"{sensor}_samples", 0)
+            return f"{stats[f'{sensor}_sum'] / count:.1f}°C" if count else "sem leitura"
+
+        self.prediction_test_status_lbl.setText(
+            f"Concluído — CPU média: desligada {average(off, 'cpu')} / ligada {average(on, 'cpu')}; "
+            f"GPU média: desligada {average(off, 'gpu')} / ligada {average(on, 'gpu')}; "
+            f"comandos de fan (desligada/ligada): {off.get('commands', 0)} / {on.get('commands', 0)}. "
+            "Compare com cargas semelhantes para interpretar o resultado."
+        )
+
+    def _update_prediction_test(self, cpu_temp: float, gpu_temp: float):
+        test = self._prediction_test
+        if test is None:
+            return
+        if not self.curve_worker.get_status_snapshot().get("performance_mode", False):
+            self._finish_prediction_test(completed=False)
+            self.prediction_test_status_lbl.setText("Teste encerrado porque o modo Desempenho/Turbo deixou de estar ativo.")
+            return
+
+        elapsed = time.monotonic() - test["phase_started"]
+        stats = test["stats"]
+        warmup = min(10.0, test["duration"] * 0.2)
+        if elapsed >= warmup:
+            if cpu_temp > 0:
+                stats["cpu_sum"] += cpu_temp
+                stats["cpu_samples"] += 1
+            if gpu_temp > 0:
+                stats["gpu_sum"] += gpu_temp
+                stats["gpu_samples"] += 1
+        command_count = self.curve_worker.get_status_snapshot().get("command_count", 0)
+        stats["commands"] = max(0, int(command_count) - stats["command_start"])
+
+        remaining = max(0, int(test["duration"] - elapsed))
+        phase_label = "previsão desligada" if test["phase"] == "off" else "previsão ligada"
+        stage = test["phase_index"] + 1
+        self.prediction_test_status_lbl.setText(f"Etapa {stage}/4: {phase_label} — {remaining} s restantes")
+        if elapsed < test["duration"]:
+            return
+
+        aggregate = test["results"].setdefault(test["phase"], {
+            "cpu_sum": 0.0, "cpu_samples": 0, "gpu_sum": 0.0, "gpu_samples": 0, "commands": 0,
+        })
+        for key in ("cpu_sum", "cpu_samples", "gpu_sum", "gpu_samples", "commands"):
+            aggregate[key] += stats[key]
+
+        test["phase_index"] += 1
+        if test["phase_index"] >= len(test["phases"]):
+            self._finish_prediction_test(completed=True)
+            return
+
+        test["phase"] = test["phases"][test["phase_index"]]
+        test["phase_started"] = time.monotonic()
+        test["stats"] = self._new_prediction_test_stats(command_count)
+        self._set_prediction_test_option(test["phase"] == "on")
+        phase_label = "previsão desligada" if test["phase"] == "off" else "previsão ligada"
+        self.prediction_test_status_lbl.setText(
+            f"Etapa {test['phase_index'] + 1}/4: {phase_label} — {test['duration']} s"
+        )
 
     def _toggle_sync_with_acer_mode(self, enabled: bool):
         self.curve_manager.config["sync_with_acer_mode"] = enabled
@@ -3060,6 +3275,7 @@ class MainWindow(QMainWindow):
 
         bat = self.hardware.get_battery_info()
         on_ac = bat.get("on_ac")
+        self._update_power_mode_options(on_ac)
         bat_pct = bat.get("capacity", 100)
         if on_ac is None:
             self.power_badge.setText(f"⚡ {bat_pct}% — fonte desconhecida")
@@ -3069,6 +3285,8 @@ class MainWindow(QMainWindow):
         self._evaluate_power_auto_switch(on_ac, bat_pct)
         curr_prof = self.hardware.get_current_profile()
         self.status_label.setText(f"MODO: {curr_prof.upper()}")
+        if curr_prof in self.mode_buttons and not self.mode_buttons[curr_prof].isChecked():
+            self.mode_buttons[curr_prof].setChecked(True)
 
         sys_usage = self.hardware.get_system_usage()
         self.home_sys_lbl.setText(
@@ -3080,6 +3298,9 @@ class MainWindow(QMainWindow):
 
         cpu_t = temps.get('cpu', 0.0)
         gpu_t = temps.get('gpu', 0.0)
+        self._refresh_prediction_indicator()
+        self._refresh_fan_stall_warning(fans)
+        self._update_prediction_test(cpu_t, gpu_t)
 
         if cpu_t > 0:
             self.peak_cpu_temp = max(self.peak_cpu_temp, cpu_t)
@@ -3135,6 +3356,67 @@ class MainWindow(QMainWindow):
             self.damx_status_lbl.setStyleSheet("color: #ffb300; font-weight: 700;")
 
         translate_widget_tree(self, self.ui_language)
+
+    def _refresh_prediction_indicator(self):
+        snapshot = self.curve_worker.get_status_snapshot()
+        if not self.curve_manager.config.get("enabled", False) or not snapshot.get("control_active", False):
+            self.home_prediction_lbl.setText("Previsão térmica: controle dinâmico de fan desativado")
+            self.home_prediction_lbl.setStyleSheet("color: #8c95a6; font-weight: 700; font-size: 11px;")
+        elif not snapshot.get("prediction_enabled", False):
+            self.home_prediction_lbl.setText("Previsão térmica: desligada")
+            self.home_prediction_lbl.setStyleSheet("color: #8c95a6; font-weight: 700; font-size: 11px;")
+        elif not snapshot.get("performance_mode", False):
+            self.home_prediction_lbl.setText("Previsão térmica: disponível nos modos Desempenho/Turbo")
+            self.home_prediction_lbl.setStyleSheet("color: #8c95a6; font-weight: 700; font-size: 11px;")
+        elif snapshot.get("prediction_active", False):
+            self.home_prediction_lbl.setText(
+                "Previsão ativa — CPU: "
+                f"{snapshot.get('cpu_temp', 0):.0f} → {snapshot.get('cpu_predicted_temp', 0):.0f}°C "
+                f"(+{max(0.0, snapshot.get('cpu_rise_rate', 0)):.1f}°C/s); "
+                "GPU: "
+                f"{snapshot.get('gpu_temp', 0):.0f} → {snapshot.get('gpu_predicted_temp', 0):.0f}°C "
+                f"(+{max(0.0, snapshot.get('gpu_rise_rate', 0)):.1f}°C/s)"
+            )
+            self.home_prediction_lbl.setStyleSheet("color: #00c8ff; font-weight: 800; font-size: 11px;")
+        else:
+            self.home_prediction_lbl.setText("Previsão térmica: monitorando tendência de temperatura")
+            self.home_prediction_lbl.setStyleSheet("color: #8c95a6; font-weight: 700; font-size: 11px;")
+
+    def _refresh_fan_stall_warning(self, fans: Dict[str, Any]):
+        snapshot = self.curve_worker.get_status_snapshot()
+        if not self.curve_manager.config.get("enabled", False) or not snapshot.get("control_active", False):
+            self._fan_zero_since = {"CPU": None, "GPU": None}
+            self.home_fan_warning_lbl.clear()
+            self.home_fan_warning_lbl.hide()
+            return
+        hwmon_path = getattr(self.hardware, "hwmon_path", None)
+        now = time.monotonic()
+        warnings = []
+        for name, target_key, rpm_key, sensor_file, pct_key in (
+            ("CPU", "cpu_target", "cpu_rpm", "fan1_input", "cpu_pct"),
+            ("GPU", "gpu_target", "gpu_rpm", "fan2_input", "gpu_pct"),
+        ):
+            has_rpm_sensor = bool(hwmon_path and os.path.exists(os.path.join(hwmon_path, sensor_file)))
+            requested = snapshot.get(target_key)
+            if requested is None:
+                requested = fans.get(pct_key, 0)
+            rpm = int(fans.get(rpm_key, 0) or 0)
+            if has_rpm_sensor and requested >= 35 and rpm <= 0:
+                if self._fan_zero_since[name] is None:
+                    self._fan_zero_since[name] = now
+                elif now - self._fan_zero_since[name] >= 8.0:
+                    warnings.append(name)
+            else:
+                self._fan_zero_since[name] = None
+
+        if warnings:
+            self.home_fan_warning_lbl.setText(
+                "⚠ RPM zerado com comando de rotação ativo: " + ", ".join(warnings) + ". Verifique a ventoinha."
+            )
+            self.home_fan_warning_lbl.show()
+        else:
+            self.home_fan_warning_lbl.clear()
+            self.home_fan_warning_lbl.hide()
 
     def _on_app_state_changed(self, active_rule):
         previous_rule = self._active_app_rule
@@ -3392,29 +3674,96 @@ class MainWindow(QMainWindow):
     def _install_plasma_widget(self):
         import subprocess, shutil
         pkg_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plasmoid", "com.damx.nitrosense")
-        if not os.path.exists(pkg_dir):
+        if not os.path.isdir(pkg_dir) or not os.path.isfile(os.path.join(pkg_dir, "metadata.json")):
             self._message("warning",  "Widget não encontrado", f"Pasta do widget não encontrada em:\n{pkg_dir}")
             return
-        kpkg = shutil.which("kpackagetool6") or shutil.which("kpackagetool5")
+        kpkg = shutil.which("kpackagetool6")
         if not kpkg:
             self._message("warning",
-                "KDE Plasma não detectado",
-                "Ferramenta kpackagetool6 não encontrada. Este recurso é para o painel do KDE Plasma.",
+                "KDE Plasma 6 não detectado",
+                "Este widget requer Plasma 6 e a ferramenta kpackagetool6.",
             )
             return
-        res = subprocess.run([kpkg, "-t", "Plasma/Applet", "-u", pkg_dir], capture_output=True, text=True)
+
+        res = subprocess.run(
+            [kpkg, "--type", "Plasma/Applet", "--upgrade", pkg_dir],
+            capture_output=True, text=True, timeout=20,
+        )
         if res.returncode != 0:
-            res = subprocess.run([kpkg, "-t", "Plasma/Applet", "-i", pkg_dir], capture_output=True, text=True)
-        if res.returncode == 0:
-            self._message("information",
-                "Widget Instalado",
-                "Widget 'DAMX NitroSense' instalado no KDE Plasma!\n\n"
-                "Para colocá-lo na sua barra de tarefas:\n"
-                "1. Clique com o botão direito na barra de tarefas → 'Adicionar ou Gerenciar Widgets'\n"
-                "2. Procure por 'DAMX NitroSense' e arraste para a barra.",
+            res = subprocess.run(
+                [kpkg, "--type", "Plasma/Applet", "--install", pkg_dir],
+                capture_output=True, text=True, timeout=20,
             )
-        else:
-            self._message("warning",  "Erro ao instalar widget", res.stderr.strip() or res.stdout.strip())
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip() or "O kpackagetool6 não informou o motivo."
+            self._message("warning", "Erro ao instalar widget", detail)
+            return
+
+        verify_result = subprocess.run(
+            [kpkg, "--type", "Plasma/Applet", "--show", "com.damx.nitrosense"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if verify_result.returncode != 0:
+            detail = (verify_result.stderr or verify_result.stdout).strip()
+            self._message(
+                "warning", "Não foi possível confirmar a instalação do widget",
+                detail or "O kpackagetool6 não encontrou com.damx.nitrosense após a instalação.",
+            )
+            return
+
+        qdbus = shutil.which("qdbus6") or shutil.which("qdbus-qt6") or shutil.which("qdbus")
+        if not qdbus:
+            self._message(
+                "warning", "Widget instalado, mas não adicionado ao painel",
+                "O pacote foi instalado. Não encontrei qdbus6 para adicioná-lo automaticamente. "
+                "Abra Adicionar Widgets no Plasma e procure por DAMX NitroSense.",
+            )
+            return
+
+        plasma_script = r'''var pluginId = "com.damx.nitrosense";
+var panelList = panels();
+var alreadyAdded = false;
+for (var i = 0; i < panelList.length; ++i) {
+    var widgets = panelList[i].widgets();
+    for (var j = 0; j < widgets.length; ++j) {
+        if (widgets[j].type === pluginId) alreadyAdded = true;
+    }
+}
+if (!alreadyAdded) {
+    if (panelList.length > 0) {
+        panelList[0].addWidget(pluginId);
+    } else {
+        var newPanel = new Panel();
+        newPanel.location = "bottom";
+        newPanel.addWidget(pluginId);
+    }
+}'''
+        try:
+            add_result = subprocess.run(
+                [qdbus, "org.kde.plasmashell", "/PlasmaShell",
+                 "org.kde.PlasmaShell.evaluateScript", plasma_script],
+                capture_output=True, text=True, timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self._message(
+                "warning", "Widget instalado, mas não adicionado ao painel",
+                f"O pacote foi instalado, mas o Plasma não respondeu ao pedido para adicioná-lo.\n{exc}",
+            )
+            return
+
+        if add_result.returncode != 0:
+            detail = (add_result.stderr or add_result.stdout).strip()
+            self._message(
+                "warning", "Widget instalado, mas não adicionado ao painel",
+                "O pacote está instalado, mas não consegui incluí-lo no painel. "
+                "Tente novamente após reiniciar o Plasma.\n" + detail,
+            )
+            return
+
+        self._message(
+            "information", "Widget DAMX NitroSense instalado",
+            "O widget foi instalado e adicionado ao painel do KDE Plasma.",
+        )
 
     def _reset_temp_peaks(self):
         temps = self.hardware.get_temperatures()
@@ -3453,6 +3802,7 @@ class MainWindow(QMainWindow):
         self.curve_manager.save_config()
         self.watcher.set_fan_config(self.curve_manager.config)
         self._last_power_state = None
+        self._power_manual_override = False
         battery = self.hardware.get_battery_info()
         self._evaluate_power_auto_switch(battery.get("on_ac"), int(battery.get("capacity", 100)))
 
@@ -3462,6 +3812,26 @@ class MainWindow(QMainWindow):
             return
         self.rule_manager.config["default_profile"] = profile
         self.rule_manager.save_config()
+
+    def _remember_power_state_for_manual_override(self):
+        """Keep auto-power logic from undoing a manual mode selection in the same power state."""
+        self._power_manual_override = True
+        self._power_enforce_until = 0.0
+        if not self.curve_manager.config.get("auto_power_switch", False):
+            return
+        battery = self.hardware.get_battery_info()
+        on_ac = battery.get("on_ac")
+        if on_ac is None:
+            self._last_power_state = None
+        elif on_ac:
+            self._last_power_state = "ac"
+        elif (
+            self.curve_manager.config.get("low_battery_switch", True)
+            and int(battery.get("capacity", 100)) <= int(self.curve_manager.config.get("low_battery_threshold", 25))
+        ):
+            self._last_power_state = "low_bat"
+        else:
+            self._last_power_state = "bat"
 
     def _on_eco_cooldown_settings_changed(self, *args):
         self.curve_manager.config["postgame_cooldown_enabled"] = self.postgame_cb.isChecked()
@@ -3533,18 +3903,31 @@ class MainWindow(QMainWindow):
             reason = f"Bateria em {bat_pct}% (≤ {threshold}%) → modo {target_profile.upper()}"
         else:
             state = "bat"
-            target_profile = cfg.get("battery_profile", "quiet")
+            target_profile = cfg.get("battery_profile", "low-power")
             reason = f"Na bateria ({bat_pct}%) → modo {target_profile.upper()}"
+
+        if not target_profile:
+            self._last_power_state = state
+            self.power_auto_status_lbl.setText("Este hardware não oferece um perfil permitido para uso na bateria.")
+            return
 
         if state != self._last_power_state:
             is_initial = self._last_power_state is None
+            if is_initial and self._power_manual_override:
+                self._last_power_state = state
+                self.power_auto_status_lbl.setText(
+                    f"Modo manual {self.hardware.get_current_profile().upper()} mantido até a próxima troca de alimentação."
+                )
+                return
             self._power_manual_override = False
             applied = True
             if self.hardware.get_current_profile() != target_profile:
                 applied = self._apply_profile_and_sync(
                     target_profile,
                     notify_msg=None if is_initial else reason,
-                    allow_prompt=False,
+                    # A single auth prompt is necessary on systems missing the
+                    # installer's passwordless sysfs rule. Failed attempts are latched below.
+                    allow_prompt=True,
                 )
             if applied:
                 self._last_power_state = state
@@ -3552,8 +3935,14 @@ class MainWindow(QMainWindow):
                 self._power_enforce_until = time.monotonic() + 8.0
                 self.power_auto_status_lbl.setText(reason)
             else:
-                self._last_power_state = None  # retry on the next metrics refresh
-                self.power_auto_status_lbl.setText(f"Não foi possível aplicar {target_profile}: {self._last_profile_apply_error}")
+                # Latch this state after a failed attempt so a rejected/cancelled
+                # pkexec dialog is not reopened on every 1.5-second metrics refresh.
+                self._last_power_state = state
+                self._power_enforce_until = 0.0
+                self.power_auto_status_lbl.setText(
+                    f"Não foi possível aplicar {target_profile}: {self._last_profile_apply_error}. "
+                    "Altere a configuração ou reconecte o carregador para tentar novamente."
+                )
         elif not self._power_manual_override and time.monotonic() < self._power_enforce_until:
             if self.hardware.get_current_profile() != target_profile:
                 if not self._apply_profile_and_sync(
@@ -3650,12 +4039,36 @@ class MainWindow(QMainWindow):
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
 
-    def _on_tray_mode_selected(self, profile: str, label: str):
+    def _on_tray_mode_selected(self, profile: str, label: str) -> bool:
+        if self.hardware.is_on_ac() is False and profile.strip().lower() in BATTERY_RESTRICTED_MODES:
+            if self.tray_icon is not None:
+                self.tray_icon.showMessage(
+                    "DAMX NitroSense",
+                    "Este modo não está disponível nos atalhos enquanto o notebook está na bateria.",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    2500,
+                )
+            return False
         self._power_manual_override = True
         self._power_enforce_until = 0.0
         if self._apply_profile_and_sync(profile, notify_msg=f"Modo alterado para {label}"):
             self._remember_manual_profile(profile)
+            self._remember_power_state_for_manual_override()
             self._refresh_metrics()
+            return True
+        else:
+            self._power_manual_override = False
+            error = getattr(self, "_last_profile_apply_error", "Falha ao aplicar o perfil.")
+            if hasattr(self, "power_auto_status_lbl"):
+                self.power_auto_status_lbl.setText(f"Não foi possível aplicar {profile}: {error}")
+            if self.tray_icon is not None:
+                self.tray_icon.showMessage(
+                    "Falha ao alterar modo",
+                    error,
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    4000,
+                )
+            return False
 
     def _on_tray_preset_selected(self, preset_name: str):
         self._set_curve_preset_name(preset_name)
@@ -3668,6 +4081,7 @@ class MainWindow(QMainWindow):
             )
 
     def _update_tray_menu(self):
+        self._update_power_mode_options(self.hardware.is_on_ac())
         curr_prof = self.hardware.get_current_profile()
         prof = curr_prof.upper()
         temps = self.hardware.get_temperatures()
@@ -3689,12 +4103,24 @@ class MainWindow(QMainWindow):
             else:
                 self._show_and_raise()
         elif reason == QSystemTrayIcon.ActivationReason.MiddleClick:
+            on_ac = self.hardware.is_on_ac()
             available = self.hardware.get_available_profiles()
+            if on_ac is False:
+                available = [p for p in available if p.strip().lower() not in BATTERY_RESTRICTED_MODES]
             if available:
                 curr = self.hardware.get_current_profile()
                 idx = available.index(curr) if curr in available else -1
                 nxt = available[(idx + 1) % len(available)]
                 self._on_tray_mode_selected(nxt, nxt.capitalize())
+
+    def _update_power_mode_options(self, on_ac: Optional[bool]):
+        if on_ac is None:
+            return
+        restrict = not on_ac
+        for profile, button in self.mode_buttons.items():
+            button.setVisible(not restrict or profile.strip().lower() not in BATTERY_RESTRICTED_MODES)
+        for profile, action in self.tray_mode_actions.items():
+            action.setVisible(not restrict or profile.strip().lower() not in BATTERY_RESTRICTED_MODES)
 
     def _show_and_raise(self):
         self.showNormal()
@@ -3814,6 +4240,8 @@ Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanc
                 self._tray_notified = True
             return
 
+        if self._prediction_test is not None:
+            self._finish_prediction_test(completed=False)
         self.watcher.stop()
         self.curve_worker.stop()
         self.refresh_timer.stop()
@@ -3829,19 +4257,25 @@ Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanc
 IPC_SERVER_NAME = f"damx-profile-manager-ipc-{os.getuid()}"
 
 
-def _notify_existing_instance(minimized: bool, set_mode: Optional[str] = None) -> bool:
+def _notify_existing_instance(minimized: bool, set_mode: Optional[str] = None) -> Optional[bool]:
     sock = QLocalSocket()
     sock.connectToServer(IPC_SERVER_NAME)
     if sock.waitForConnected(400):
         if set_mode:
-            sock.write(f"SET_MODE:{set_mode}".encode("utf-8"))
+            sock.write(f"SET_MODE:{set_mode}\n".encode("utf-8"))
             sock.waitForBytesWritten(400)
+            if not sock.waitForReadyRead(2000):
+                sock.disconnectFromServer()
+                return False
+            response = bytes(sock.readAll()).decode("utf-8", errors="replace").strip()
+            sock.disconnectFromServer()
+            return response.startswith("OK:")
         elif not minimized:
             sock.write(b"SHOW")
             sock.waitForBytesWritten(400)
         sock.disconnectFromServer()
         return True
-    return False
+    return None
 
 
 def main():
@@ -3859,14 +4293,20 @@ def main():
     app.setApplicationName("DAMX NitroSense")
     app.setDesktopFileName("damx-manager")
 
-    if _notify_existing_instance(start_minimized, set_mode=set_mode):
-        sys.exit(0)
+    existing_result = _notify_existing_instance(start_minimized, set_mode=set_mode)
+    if existing_result is not None:
+        if set_mode and existing_result:
+            print(f"OK:{set_mode}")
+        elif set_mode:
+            print("Falha: a instância ativa não confirmou a troca de modo.", file=sys.stderr)
+        sys.exit(0 if existing_result else 1)
 
     app.setQuitOnLastWindowClosed(False)
 
     window = MainWindow()
     if set_mode:
-        window._on_tray_mode_selected(set_mode, set_mode.capitalize())
+        if not window._on_tray_mode_selected(set_mode, set_mode.capitalize()):
+            sys.exit(1)
 
     QLocalServer.removeServer(IPC_SERVER_NAME)
     ipc_server = QLocalServer(window)
@@ -3878,9 +4318,11 @@ def main():
                 msg = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip()
                 if msg.startswith("SET_MODE:"):
                     mode = msg.split(":", 1)[1].strip().lower()
-                    if mode:
-                        window._on_tray_mode_selected(mode, mode.capitalize())
-                    conn.write(b"OK\n")
+                    succeeded = bool(mode) and window._on_tray_mode_selected(mode, mode.capitalize())
+                    if succeeded:
+                        conn.write(f"OK:{mode}\n".encode("utf-8"))
+                    else:
+                        conn.write("ERR:O modo foi recusado ou não pôde ser aplicado.\n".encode("utf-8"))
                     conn.waitForBytesWritten(300)
                 elif msg == "SHOW" or not msg:
                     window._show_and_raise()

@@ -16,7 +16,12 @@ PlasmoidItem {
     property string gpuTemp: "--"
     property string cpuRpm: "0"
     property string gpuRpm: "0"
+    // Replaced with the user's absolute launcher path by install.sh.
+    property string managerCommand: "damx-manager"
+    property string actionMessage: ""
+    property double confirmedProfileUntil: 0
     property bool switching: false
+    property bool onBattery: true
 
     function tr(portuguese, english) {
         return uiLanguage === "en" ? english : portuguese;
@@ -74,14 +79,19 @@ PlasmoidItem {
     }
 
     function setMode(prof) {
+        if (onBattery && ["quiet", "balanced-performance", "performance", "turbo"].indexOf(prof) >= 0) {
+            refreshStatus();
+            return;
+        }
         switching = true;
+        actionMessage = "";
         activeProfile = prof;
-        execSource.connectSource("QT_QPA_PLATFORM='wayland;xcb' damx-manager --set-mode '" + prof + "'");
+        execSource.connectSource('"' + managerCommand + '" --set-mode ' + prof);
         refreshTimer.restart();
     }
 
     function openMainApp() {
-        execSource.connectSource("damx-manager");
+        execSource.connectSource('"' + managerCommand + '"');
     }
 
     Plasma5Support.DataSource {
@@ -94,7 +104,9 @@ PlasmoidItem {
             try {
                 var obj = JSON.parse(stdout);
                 if (obj.language === "en" || obj.language === "pt") root.uiLanguage = obj.language;
-                if (obj.profile) root.activeProfile = obj.profile;
+                if (obj.on_ac === true) root.onBattery = false;
+                else if (obj.on_ac === false) root.onBattery = true;
+                if (obj.profile && Date.now() >= root.confirmedProfileUntil) root.activeProfile = obj.profile;
                 if (obj.curve) root.activeCurve = obj.curve;
                 if (obj.cpu_temp !== undefined) root.cpuTemp = Math.round(obj.cpu_temp).toString();
                 if (obj.gpu_temp !== undefined) root.gpuTemp = Math.round(obj.gpu_temp).toString();
@@ -108,8 +120,17 @@ PlasmoidItem {
         id: execSource
         engine: "executable"
         onNewData: function(sourceName, data) {
+            var stderr = (data["stderr"] || "").trim();
+            var exitCode = data["exit code"];
+            var stdout = (data["stdout"] || "").trim();
             disconnectSource(sourceName);
             root.switching = false;
+            if (exitCode !== undefined && parseInt(exitCode, 10) !== 0) {
+                root.actionMessage = stderr.length > 0 ? stderr : root.tr("Falha ao aplicar o modo.", "Could not apply the mode.");
+            } else if (stdout.indexOf("OK:") === 0) {
+                root.activeProfile = stdout.substring(3).trim();
+                root.confirmedProfileUntil = Date.now() + 2200;
+            }
             root.refreshStatus();
         }
     }
@@ -204,18 +225,32 @@ PlasmoidItem {
             }
 
             Repeater {
-                model: [
-                    { id: "low-power", pt: "Eco (Economia)", en: "Eco (Power Saving)" },
-                    { id: "quiet", pt: "Silenciosa (Quiet)", en: "Quiet" },
-                    { id: "balanced", pt: "Normal (Equilibrado)", en: "Balanced" },
-                    { id: "balanced-performance", pt: "Desempenho (Gamer)", en: "Performance (Gaming)" }
-                ]
+                model: root.onBattery
+                    ? [
+                        { id: "low-power", pt: "Eco (Economia)", en: "Eco (Power Saving)" },
+                        { id: "balanced", pt: "Normal (Equilibrado)", en: "Balanced" }
+                    ]
+                    : [
+                        { id: "low-power", pt: "Eco (Economia)", en: "Eco (Power Saving)" },
+                        { id: "quiet", pt: "Silenciosa (Quiet)", en: "Quiet" },
+                        { id: "balanced", pt: "Normal (Equilibrado)", en: "Balanced" },
+                        { id: "balanced-performance", pt: "Desempenho (Gamer)", en: "Performance (Gaming)" }
+                    ]
                 delegate: PlasmaComponents.Button {
                     Layout.fillWidth: true
                     text: (root.activeProfile === modelData.id ? "●  " : "") + root.tr(modelData.pt, modelData.en)
                     highlighted: root.activeProfile === modelData.id
                     onClicked: root.setMode(modelData.id)
                 }
+            }
+
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                visible: root.actionMessage.length > 0
+                text: root.actionMessage
+                color: "#ff455e"
+                wrapMode: Text.WordWrap
+                font.pointSize: 9
             }
 
             Kirigami.Separator {

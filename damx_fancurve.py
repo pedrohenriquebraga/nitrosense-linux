@@ -11,6 +11,8 @@ import json
 import time
 import logging
 import threading
+import statistics
+from collections import deque
 from typing import List, Tuple, Dict, Any, Optional
 
 try:
@@ -118,7 +120,7 @@ class FanCurveManager:
             "manage_os_power_profile": False,
             "auto_power_switch": False,
             "ac_profile": "balanced",
-            "battery_profile": "quiet",
+            "battery_profile": "low-power",
             "low_battery_switch": True,
             "low_battery_threshold": 25,
             "low_battery_profile": "low-power",
@@ -389,11 +391,22 @@ class FanCurveWorker:
         self.last_fan_command_at: float = 0.0
         self._ema_cpu_temp: Optional[float] = None
         self._ema_gpu_temp: Optional[float] = None
-        self._previous_cpu_temp: Optional[float] = None
-        self._previous_gpu_temp: Optional[float] = None
-        self._last_temp_sample_at: Optional[float] = None
-        self._cpu_rising_samples = 0
-        self._gpu_rising_samples = 0
+        self._cpu_temp_history = deque(maxlen=5)
+        self._gpu_temp_history = deque(maxlen=5)
+        self._status_snapshot: Dict[str, Any] = {
+            "control_active": False,
+            "prediction_enabled": False,
+            "prediction_active": False,
+            "cpu_temp": 0.0,
+            "gpu_temp": 0.0,
+            "cpu_predicted_temp": 0.0,
+            "gpu_predicted_temp": 0.0,
+            "performance_mode": False,
+            "cpu_target": None,
+            "gpu_target": None,
+            "command_count": 0,
+        }
+        self._fan_command_count = 0
 
         # Spin-down delay counters
         self.spin_down_hold_cpu = 0
@@ -430,6 +443,10 @@ class FanCurveWorker:
                 if self.override_preset_name is not None:
                     logger.info("Fan curve override cleared. Restoring system curve.")
                 self.override_preset_name = None
+
+    def get_status_snapshot(self) -> Dict[str, Any]:
+        """Return the latest fan and predictive-control state for the UI."""
+        return dict(self._status_snapshot)
 
     @staticmethod
     def _get_acoustic_dynamics(preset_name: str, platform_profile: str) -> Dict[str, Any]:
@@ -503,28 +520,46 @@ class FanCurveWorker:
         return target
 
     @staticmethod
-    def _predict_rising_temperature(
-        current: float, previous: Optional[float], elapsed: float, rising_samples: int
-    ) -> Tuple[float, int]:
-        """Predict a short, bounded rise after two consecutive meaningful increases."""
-        if previous is None or elapsed <= 0 or elapsed > 5.0:
-            return current, 0
-        rise = current - previous
-        rate = rise / elapsed
-        if rise >= 0.8 and rate >= 0.6:
-            rising_samples += 1
-        else:
-            rising_samples = 0
-        if rising_samples < 2 or rate < 0.8:
-            return current, rising_samples
-        projected_rise = min(8.0, rate * 4.0)
-        return current + projected_rise, rising_samples
+    def _predict_rising_temperature(current: float, history) -> Tuple[float, float]:
+        """Use a robust recent slope and bounded adaptive horizon to predict heat rise."""
+        if current <= 0:
+            return current, 0.0
+
+        now = time.monotonic()
+        if history and now - history[-1][0] > 5.0:
+            history.clear()
+        history.append((now, current))
+        if len(history) < 4:
+            return current, 0.0
+
+        samples = list(history)
+        if current - samples[0][1] < 1.2:
+            return current, 0.0
+
+        recent = samples[-3:]
+        slopes = [
+            (recent[j][1] - recent[i][1]) / (recent[j][0] - recent[i][0])
+            for i in range(len(recent))
+            for j in range(i + 1, len(recent))
+            if recent[j][0] > recent[i][0]
+        ]
+        if not slopes:
+            return current, 0.0
+        rate = statistics.median(slopes)
+        if rate < 0.55:
+            return current, rate
+
+        horizon = min(5.5, 3.5 + max(0.0, rate - 0.55) * 1.5)
+        projected_rise = min(7.0, rate * horizon)
+        return current + projected_rise, rate
 
     def _run_loop(self):
         while self.running:
             try:
                 cfg = self.curve_manager.config
                 if not cfg.get("enabled", False) or self.paused:
+                    self._status_snapshot["control_active"] = False
+                    self._status_snapshot["prediction_active"] = False
                     time.sleep(1.0)
                     continue
 
@@ -535,20 +570,8 @@ class FanCurveWorker:
                 temps = self.hardware.get_temperatures()
                 cpu_t = temps.get("cpu", 0.0)
                 gpu_t = temps.get("gpu", 0.0)
-                sample_at = time.monotonic()
-                sample_elapsed = (
-                    sample_at - self._last_temp_sample_at
-                    if self._last_temp_sample_at is not None else 0.0
-                )
-                predicted_cpu_t, self._cpu_rising_samples = self._predict_rising_temperature(
-                    cpu_t, self._previous_cpu_temp, sample_elapsed, self._cpu_rising_samples
-                )
-                predicted_gpu_t, self._gpu_rising_samples = self._predict_rising_temperature(
-                    gpu_t, self._previous_gpu_temp, sample_elapsed, self._gpu_rising_samples
-                )
-                self._previous_cpu_temp = cpu_t
-                self._previous_gpu_temp = gpu_t
-                self._last_temp_sample_at = sample_at
+                predicted_cpu_t, cpu_rise_rate = self._predict_rising_temperature(cpu_t, self._cpu_temp_history)
+                predicted_gpu_t, gpu_rise_rate = self._predict_rising_temperature(gpu_t, self._gpu_temp_history)
 
                 # Determine active curve (check for app override first)
                 if self.override_preset_name:
@@ -630,21 +653,49 @@ class FanCurveWorker:
 
                 # Asymmetric step smoothing
                 if use_smoothing:
+                    cpu_max_up_delta = int(dynamics["max_up_delta"])
+                    gpu_max_up_delta = int(dynamics["max_up_delta"])
+                    if cpu_t >= 90.0:
+                        cpu_max_up_delta = max(cpu_max_up_delta, 24)
+                    elif cpu_t >= 85.0:
+                        cpu_max_up_delta = max(cpu_max_up_delta, 16)
+                    if gpu_t >= 90.0:
+                        gpu_max_up_delta = max(gpu_max_up_delta, 24)
+                    elif gpu_t >= 85.0:
+                        gpu_max_up_delta = max(gpu_max_up_delta, 16)
                     target_cpu_speed = self._apply_step_smoothing(
                         self.current_applied_cpu_speed,
                         raw_target_cpu,
-                        int(dynamics["max_up_delta"]),
+                        cpu_max_up_delta,
                         int(dynamics["max_down_delta"]),
                     )
                     target_gpu_speed = self._apply_step_smoothing(
                         self.current_applied_gpu_speed,
                         raw_target_gpu,
-                        int(dynamics["max_up_delta"]),
+                        gpu_max_up_delta,
                         int(dynamics["max_down_delta"]),
                     )
                 else:
                     target_cpu_speed = raw_target_cpu
                     target_gpu_speed = raw_target_gpu
+
+                self._status_snapshot = {
+                    "control_active": True,
+                    "prediction_enabled": bool(cfg.get("predictive_fan_enabled", True)),
+                    "prediction_active": predictive_enabled and (
+                        predicted_cpu_t > cpu_t or predicted_gpu_t > gpu_t
+                    ),
+                    "cpu_temp": cpu_t,
+                    "gpu_temp": gpu_t,
+                    "cpu_predicted_temp": predicted_cpu_t if predictive_enabled else cpu_t,
+                    "gpu_predicted_temp": predicted_gpu_t if predictive_enabled else gpu_t,
+                    "cpu_rise_rate": cpu_rise_rate if predictive_enabled else 0.0,
+                    "gpu_rise_rate": gpu_rise_rate if predictive_enabled else 0.0,
+                    "performance_mode": dynamics["mode"] == "gamer",
+                    "cpu_target": target_cpu_speed,
+                    "gpu_target": target_gpu_speed,
+                    "command_count": self._fan_command_count,
+                }
 
                 should_update = False
                 safety_override = cpu_t >= 85.0 or gpu_t >= 85.0
@@ -674,6 +725,8 @@ class FanCurveWorker:
                     self.last_cpu_temp = eval_cpu_t
                     self.last_gpu_temp = eval_gpu_t
                     self.last_fan_command_at = time.monotonic()
+                    self._fan_command_count += 1
+                    self._status_snapshot["command_count"] = self._fan_command_count
 
             except Exception as e:
                 logger.error(f"Error in fan curve worker: {e}")
