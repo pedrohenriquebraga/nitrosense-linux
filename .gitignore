@@ -1,1 +1,26 @@
-__pycache__
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# Personal / runtime configuration files (user configs live in ~/.config/damx/)
+fan_curves.json
+app_rules.json
+ui.json
+live_status.json
+*.local.json
+
+# Kernel module build artifacts (compiled locally per-kernel)
+*.o
+*.ko
+*.ko.zst
+*.mod
+*.mod.c
+*.mod.o
+.*.cmd
+Module.symvers
+modules.order
+.tmp_versions/

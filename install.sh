@@ -421,7 +421,7 @@ install_application_files() {
     mkdir -p "$APP_DIR"
     local files=(damx_gui.py damx_cli.py damx_core.py damx_fancurve.py damx_autoprofile.py damx_i18n.py
                  damx_games.py damx_easyeffects.py
-                 damx_setup_nopasswd.py fan_curves.json app_rules.json 99-damx-acerdev.rules)
+                 damx_setup_nopasswd.py 99-damx-acerdev.rules)
     for file in "${files[@]}"; do
         [ -f "${SCRIPT_DIR}/${file}" ] || { err "Arquivo necessário ausente: ${file}"; return 1; }
         install -m 644 "${SCRIPT_DIR}/${file}" "${APP_DIR}/${file}"
