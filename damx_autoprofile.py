@@ -300,11 +300,10 @@ class AppProfileWatcher:
 
                     self.active_rule = matched_rule
                     fan_cfg = getattr(self, "_fan_config", {})
-                    if fan_cfg.get("manage_os_power_profile", False):
-                        target_profile = matched_rule.get("profile")
-                        if target_profile:
-                            self.hardware.set_thermal_profile(target_profile)
-                            self.hardware.apply_cpu_tuning_for_profile(target_profile, fan_cfg)
+                    target_profile = matched_rule.get("profile")
+                    if target_profile:
+                        self.hardware.set_thermal_profile(target_profile, allow_prompt=False)
+                        self.hardware.apply_cpu_tuning_for_profile(target_profile, fan_cfg)
 
                     # Trigger App Fan Curve Override
                     app_curve = matched_rule.get("fan_curve", "Padrão do Sistema")
@@ -368,10 +367,9 @@ class AppProfileWatcher:
                             time.sleep(2.0)
 
                     # Restore default profile + clear curve override
-                    if fan_cfg.get("manage_os_power_profile", False):
-                        default_prof = self.rule_manager.config.get("default_profile") or self.previous_profile or "balanced"
-                        self.hardware.set_thermal_profile(default_prof)
-                        self.hardware.apply_cpu_tuning_for_profile(default_prof, fan_cfg)
+                    default_prof = self.rule_manager.config.get("default_profile") or self.previous_profile or "balanced"
+                    self.hardware.set_thermal_profile(default_prof, allow_prompt=False)
+                    self.hardware.apply_cpu_tuning_for_profile(default_prof, fan_cfg)
 
                     if self.curve_worker:
                         self.curve_worker.set_app_curve_override(None)

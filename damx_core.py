@@ -246,8 +246,13 @@ class DAMXHardwareController:
         }
         target_profile = alias_map.get(profile, profile)
 
-        if target_profile not in available and profile in available:
-            target_profile = profile
+        if target_profile not in available:
+            if profile in available:
+                target_profile = profile
+            elif target_profile in ("performance", "turbo") and "balanced-performance" in available:
+                target_profile = "balanced-performance"
+            elif target_profile == "balanced-performance" and "performance" in available:
+                target_profile = "performance"
 
         # 1. Try DAMX-Daemon socket (no privileges needed)
         sock_resp = self.send_socket_command("set_thermal_profile", target_profile)

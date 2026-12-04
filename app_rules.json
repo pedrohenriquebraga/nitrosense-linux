@@ -10,7 +10,8 @@
       "match_type": "name_or_cmdline",
       "profile": "balanced-performance",
       "fan_curve": "Turbo",
-      "enabled": true
+      "enabled": true,
+      "audio_preset": ""
     },
     {
       "id": "heroic",
@@ -19,7 +20,8 @@
       "match_type": "name_or_cmdline",
       "profile": "balanced-performance",
       "fan_curve": "Turbo",
-      "enabled": true
+      "enabled": true,
+      "audio_preset": ""
     },
     {
       "id": "lutris",
@@ -28,7 +30,8 @@
       "match_type": "name_or_cmdline",
       "profile": "balanced-performance",
       "fan_curve": "Turbo",
-      "enabled": true
+      "enabled": true,
+      "audio_preset": ""
     },
     {
       "id": "code",
@@ -37,7 +40,10 @@
       "match_type": "name_or_cmdline",
       "profile": "quiet",
       "fan_curve": "Normal",
-      "enabled": false
+      "enabled": false,
+      "audio_preset": ""
     }
-  ]
+  ],
+  "default_audio_preset": "",
+  "audio_device_presets": {}
 }

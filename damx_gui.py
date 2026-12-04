@@ -3440,6 +3440,11 @@ class MainWindow(QMainWindow):
                 restore = self._audio_restore_preset or ""
                 if restore != self._audio_current_preset:
                     self._apply_audio_preset(restore)
+            actual_prof = self.hardware.get_current_profile()
+            self.status_label.setText(f"MODO: {actual_prof.upper()}")
+            if actual_prof in self.mode_buttons:
+                self.mode_buttons[actual_prof].setChecked(True)
+            self._sync_curve_ui_to_profile(actual_prof)
         else:
             if previous_rule:
                 # The watcher restores default_profile after an app exits.
@@ -3452,6 +3457,11 @@ class MainWindow(QMainWindow):
             if restore and restore != self._audio_current_preset:
                 self._apply_audio_preset(restore)
             self._audio_restore_preset = None
+            actual_prof = self.hardware.get_current_profile()
+            self.status_label.setText(f"MODO: {actual_prof.upper()}")
+            if actual_prof in self.mode_buttons:
+                self.mode_buttons[actual_prof].setChecked(True)
+            self._sync_curve_ui_to_profile(actual_prof)
 
     def _load_app_table(self):
         apps = self.rule_manager.config.get("apps", [])

@@ -6,8 +6,8 @@
   "update_interval_seconds": 2.0,
   "acoustic_smoothing": true,
   "max_step_delta": 8,
-  "selected_preset_cpu": "Normal",
-  "selected_preset_gpu": "Normal",
+  "selected_preset_cpu": "Desempenho",
+  "selected_preset_gpu": "Desempenho",
   "presets": {
     "Eco": [
       [
@@ -171,5 +171,27 @@
   "postgame_cooldown_max_temp": 60.0,
   "postgame_cooldown_fan_pct": 45,
   "eco_cpu_turbo_off": true,
-  "eco_cpu_epp": "power"
+  "eco_cpu_epp": "power",
+  "custom_curves": {
+    "Personalizado": [
+      [
+        40,
+        30
+      ],
+      [
+        55,
+        50
+      ],
+      [
+        70,
+        70
+      ],
+      [
+        85,
+        80
+      ]
+    ]
+  },
+  "minimum_change_interval_seconds": 3,
+  "predictive_fan_enabled": true
 }
