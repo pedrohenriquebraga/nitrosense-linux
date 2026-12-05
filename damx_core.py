@@ -231,12 +231,11 @@ class DAMXHardwareController:
                 logger.warning(f"Error reading active profile: {e}")
         return self._software_profile
 
-    def set_thermal_profile(self, profile: str, allow_prompt: bool = True) -> Tuple[bool, str]:
-        """Set performance / thermal profile without prompting for password when configured."""
-        profile = profile.strip().lower()
+    def resolve_profile_name(self, profile: str) -> str:
+        """Normalize a profile name or alias to an available hardware profile."""
+        profile = (profile or "").strip().lower()
         available = self.get_available_profiles()
 
-        # Mapping aliases if needed
         alias_map = {
             "eco": "low-power",
             "silent": "quiet",
@@ -253,6 +252,11 @@ class DAMXHardwareController:
                 target_profile = "balanced-performance"
             elif target_profile == "balanced-performance" and "performance" in available:
                 target_profile = "performance"
+        return target_profile
+
+    def set_thermal_profile(self, profile: str, allow_prompt: bool = True) -> Tuple[bool, str]:
+        """Set performance / thermal profile without prompting for password when configured."""
+        target_profile = self.resolve_profile_name(profile)
 
         # 1. Try DAMX-Daemon socket (no privileges needed)
         sock_resp = self.send_socket_command("set_thermal_profile", target_profile)

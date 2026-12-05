@@ -10,7 +10,7 @@ import json
 import time
 import logging
 import threading
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any, Callable, Tuple
 import psutil
 
 try:
@@ -302,7 +302,15 @@ class AppProfileWatcher:
                     fan_cfg = getattr(self, "_fan_config", {})
                     target_profile = matched_rule.get("profile")
                     if target_profile:
-                        self.hardware.set_thermal_profile(target_profile, allow_prompt=False)
+                        ok, msg = self.hardware.set_thermal_profile(target_profile, allow_prompt=False)
+                        if not ok:
+                            logger.warning(
+                                f"Failed to set thermal profile '{target_profile}' for {matched_rule.get('name')}: {msg}"
+                            )
+                        else:
+                            logger.info(
+                                f"Thermal profile set to '{target_profile}' for {matched_rule.get('name')}"
+                            )
                         self.hardware.apply_cpu_tuning_for_profile(target_profile, fan_cfg)
 
                     # Trigger App Fan Curve Override
@@ -368,11 +376,19 @@ class AppProfileWatcher:
 
                     # Restore default profile + clear curve override
                     default_prof = self.rule_manager.config.get("default_profile") or self.previous_profile or "balanced"
-                    self.hardware.set_thermal_profile(default_prof, allow_prompt=False)
+                    ok, msg = self.hardware.set_thermal_profile(default_prof, allow_prompt=False)
+                    if not ok:
+                        logger.warning(f"Failed to restore default profile '{default_prof}': {msg}")
                     self.hardware.apply_cpu_tuning_for_profile(default_prof, fan_cfg)
 
                     if self.curve_worker:
                         self.curve_worker.set_app_curve_override(None)
+
+                    if self.on_app_changed and self.active_rule is None:
+                        try:
+                            self.on_app_changed(None)
+                        except Exception:
+                            pass
 
             except Exception as e:
                 logger.error(f"Error in watcher loop: {e}")

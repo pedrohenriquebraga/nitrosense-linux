@@ -1396,7 +1396,6 @@ class MainWindow(QMainWindow):
             on_app_changed=lambda rule: self.bridge.app_changed.emit(rule)
         )
         self.watcher.set_fan_config(self.curve_manager.config)
-        self.watcher.start()
 
         self.mode_buttons: Dict[str, QPushButton] = {}
         self.tray_mode_actions: Dict[str, QAction] = {}
@@ -1422,6 +1421,7 @@ class MainWindow(QMainWindow):
         self._init_ui()
         self._init_tray()
         self._apply_ui_language()
+        self.watcher.start()
 
         self.language_timer = QTimer(self)
         self.language_timer.timeout.connect(self._refresh_localized_text)
@@ -2565,20 +2565,31 @@ class MainWindow(QMainWindow):
 
         btn_sys_row = QHBoxLayout()
         btn_sys_row.setSpacing(10)
+        self.update_app_btn = QPushButton("Atualizar e Reiniciar App")
+        self.update_app_btn.setProperty("class", "cyanVivid")
+        self.update_app_btn.setToolTip(
+            "Copia as alterações recentes do projeto DAMX-ProfileManager para a instalação local e reinicia o app."
+        )
+        self.update_app_btn.clicked.connect(self._update_and_restart_app)
+        btn_sys_row.addWidget(self.update_app_btn)
+
         self.reinstall_menu_btn = QPushButton("Atualizar / Reinstalar Atalho no Menu de Aplicativos")
         self.reinstall_menu_btn.clicked.connect(self._reinstall_menu_entry)
         btn_sys_row.addWidget(self.reinstall_menu_btn)
+        ag_layout.addLayout(btn_sys_row)
 
+        btn_sys_row2 = QHBoxLayout()
+        btn_sys_row2.setSpacing(10)
         self.install_widget_btn = QPushButton("Instalar Widget no Painel do KDE Plasma")
         self.install_widget_btn.setProperty("class", "cyanVivid")
         self.install_widget_btn.clicked.connect(self._install_plasma_widget)
-        btn_sys_row.addWidget(self.install_widget_btn)
+        btn_sys_row2.addWidget(self.install_widget_btn)
 
         self.quit_app_btn = QPushButton("Encerrar Completamente")
         self.quit_app_btn.setProperty("class", "delBtn")
         self.quit_app_btn.clicked.connect(self._quit_app)
-        btn_sys_row.addWidget(self.quit_app_btn)
-        ag_layout.addLayout(btn_sys_row)
+        btn_sys_row2.addWidget(self.quit_app_btn)
+        ag_layout.addLayout(btn_sys_row2)
 
         layout.addWidget(auto_group)
         layout.addStretch()
@@ -3012,16 +3023,29 @@ class MainWindow(QMainWindow):
 
     # --- Handlers ---
 
+    def _display_curve_preset(self, preset_name: str):
+        """Update curve UI widgets to display a preset without modifying saved config."""
+        if not preset_name or preset_name not in self.curve_manager.config.get("presets", {}):
+            return
+        if self._curve_preset_name() != preset_name:
+            self.preset_combo.blockSignals(True)
+            self._set_curve_preset_name(preset_name)
+            self.preset_combo.blockSignals(False)
+            curve = self.curve_manager.get_curve(preset_name)
+            self.curve_plot.set_curve_points(curve.points, preset_name)
+            self._update_preset_info_text(preset_name)
+        self.home_preset_lbl.setText(f"Curva Ativa: {preset_name}")
+        self.sidebar_curve_lbl.setText(f"Curva: {preset_name}")
+
     def _sync_curve_ui_to_profile(self, profile: str):
         """Align active fan curve preset and UI widgets when the Acer platform mode changes."""
+        override = self.curve_worker.override_preset_name
+        if override and override in self.curve_manager.config.get("presets", {}):
+            self._display_curve_preset(override)
+            return
         synced = self.curve_manager.sync_preset_with_profile(profile)
-        if synced and self._curve_preset_name() != synced:
-            self.preset_combo.blockSignals(True)
-            self._set_curve_preset_name(synced)
-            self.preset_combo.blockSignals(False)
-            curve = self.curve_manager.get_curve(synced)
-            self.curve_plot.set_curve_points(curve.points, synced)
-            self._update_preset_info_text(synced)
+        if synced:
+            self._display_curve_preset(synced)
 
     def _on_header_mode_clicked(self, profile: str):
         if self.hardware.is_on_ac() is False and profile.strip().lower() in BATTERY_RESTRICTED_MODES:
@@ -3333,10 +3357,17 @@ class MainWindow(QMainWindow):
         self.curve_plot.set_current_temps(cpu_t, gpu_t)
         self.temp_history_widget.add_sample(cpu_t, gpu_t)
 
-        active_preset = self.curve_manager.config.get("selected_preset_cpu", "")
-        if self.curve_manager.config.get("sync_with_acer_mode", True) and not self.curve_worker.override_preset_name:
-            self._sync_curve_ui_to_profile(curr_prof)
-            active_preset = self.curve_manager.config.get("selected_preset_cpu", active_preset)
+        override_preset = self.curve_worker.override_preset_name
+        if override_preset and override_preset in self.curve_manager.config.get("presets", {}):
+            self._display_curve_preset(override_preset)
+            active_preset = override_preset
+        else:
+            active_preset = self.curve_manager.config.get("selected_preset_cpu", "")
+            if self.curve_manager.config.get("sync_with_acer_mode", True):
+                self._sync_curve_ui_to_profile(curr_prof)
+                active_preset = self.curve_manager.config.get("selected_preset_cpu", active_preset)
+            elif active_preset:
+                self._display_curve_preset(active_preset)
         self.home_preset_lbl.setText(f"Curva Ativa: {active_preset}")
         self.sidebar_curve_lbl.setText(f"Curva: {active_preset}")
 
@@ -3441,10 +3472,25 @@ class MainWindow(QMainWindow):
                 if restore != self._audio_current_preset:
                     self._apply_audio_preset(restore)
             actual_prof = self.hardware.get_current_profile()
+            if prof:
+                expected_prof = self.hardware.resolve_profile_name(prof)
+                if actual_prof != expected_prof:
+                    ok, msg = self.hardware.set_thermal_profile(prof, allow_prompt=True)
+                    if ok:
+                        if self.curve_manager.config.get("manage_os_power_profile", False):
+                            self.hardware.apply_cpu_tuning_for_profile(prof, self.curve_manager.config)
+                        actual_prof = self.hardware.get_current_profile()
+                    else:
+                        logger.warning("Could not apply app profile '%s': %s", prof, msg)
             self.status_label.setText(f"MODO: {actual_prof.upper()}")
             if actual_prof in self.mode_buttons:
                 self.mode_buttons[actual_prof].setChecked(True)
-            self._sync_curve_ui_to_profile(actual_prof)
+            if curv and curv != "Padrão do Sistema" and curv in self.curve_manager.config.get("presets", {}):
+                if self.curve_worker.override_preset_name != curv:
+                    self.curve_worker.set_app_curve_override(curv)
+                self._display_curve_preset(curv)
+            else:
+                self._sync_curve_ui_to_profile(actual_prof)
         else:
             if previous_rule:
                 # The watcher restores default_profile after an app exits.
@@ -3462,6 +3508,8 @@ class MainWindow(QMainWindow):
             if actual_prof in self.mode_buttons:
                 self.mode_buttons[actual_prof].setChecked(True)
             self._sync_curve_ui_to_profile(actual_prof)
+        if getattr(self, "tray_icon", None) is not None:
+            self._update_tray_menu()
 
     def _load_app_table(self):
         apps = self.rule_manager.config.get("apps", [])
@@ -3891,7 +3939,11 @@ if (!alreadyAdded) {
             if hasattr(self, "power_auto_status_lbl"):
                 self.power_auto_status_lbl.setText("Troca automática desativada.")
             return
-        if self._active_app_rule is not None or self.curve_worker.override_preset_name:
+        if (
+            self._active_app_rule is not None
+            or self.watcher.active_rule is not None
+            or self.curve_worker.override_preset_name
+        ):
             self._last_power_state = None
             if hasattr(self, "power_auto_status_lbl"):
                 self.power_auto_status_lbl.setText("Aguardando o app monitorado terminar para aplicar o perfil de energia.")
@@ -4095,7 +4147,7 @@ if (!alreadyAdded) {
         curr_prof = self.hardware.get_current_profile()
         prof = curr_prof.upper()
         temps = self.hardware.get_temperatures()
-        preset = self.curve_manager.config.get("selected_preset_cpu", "")
+        preset = self.curve_worker.override_preset_name or self.curve_manager.config.get("selected_preset_cpu", "")
         self.tray_status_action.setText(
             f"Modo: {prof} | CPU {temps.get('cpu', 0):.0f}°C | GPU {temps.get('gpu', 0):.0f}°C"
         )
@@ -4183,6 +4235,91 @@ StartupNotify=false
         else:
             if os.path.exists(desktop_file):
                 os.remove(desktop_file)
+
+    def _find_source_repo_dir(self) -> Optional[str]:
+        candidates = []
+        saved_dir = self.curve_manager.config.get("source_repo_dir")
+        if saved_dir:
+            candidates.append(saved_dir)
+
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        if os.path.isdir(os.path.join(script_dir, ".git")):
+            candidates.append(script_dir)
+
+        candidates.extend([
+            os.path.expanduser("~/Documentos/MyProjects/DAMX-ProfileManager"),
+            os.path.expanduser("~/Documents/MyProjects/DAMX-ProfileManager"),
+            os.path.expanduser("~/Projetos/DAMX-ProfileManager"),
+            os.path.expanduser("~/Projects/DAMX-ProfileManager"),
+            os.path.expanduser("~/DAMX-ProfileManager"),
+        ])
+
+        for candidate in candidates:
+            if candidate and os.path.isfile(os.path.join(candidate, "damx_gui.py")):
+                return os.path.abspath(candidate)
+
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Selecionar pasta do projeto DAMX-ProfileManager",
+            os.path.expanduser("~"),
+        )
+        if chosen and os.path.isfile(os.path.join(chosen, "damx_gui.py")):
+            return os.path.abspath(chosen)
+        return None
+
+    def _update_and_restart_app(self):
+        source_dir = self._find_source_repo_dir()
+        if not source_dir:
+            self._message(
+                "warning",
+                "Projeto não encontrado",
+                "Não foi possível localizar a pasta do projeto DAMX-ProfileManager com damx_gui.py.",
+            )
+            return
+
+        self.curve_manager.config["source_repo_dir"] = source_dir
+        self.curve_manager.save_config()
+
+        install_dir = os.path.expanduser("~/.local/share/damx-profile-manager")
+        os.makedirs(install_dir, exist_ok=True)
+
+        updated_files = []
+        if os.path.abspath(source_dir) != os.path.abspath(install_dir):
+            patterns = ["damx_*.py", "99-damx-acerdev.rules", "icon.png"]
+            for pattern in patterns:
+                for src_path in glob.glob(os.path.join(source_dir, pattern)):
+                    dst_path = os.path.join(install_dir, os.path.basename(src_path))
+                    shutil.copy2(src_path, dst_path)
+                    updated_files.append(os.path.basename(src_path))
+            plasmoid_src = os.path.join(source_dir, "plasmoid")
+            plasmoid_dst = os.path.join(install_dir, "plasmoid")
+            if os.path.isdir(plasmoid_src):
+                shutil.copytree(plasmoid_src, plasmoid_dst, dirs_exist_ok=True)
+
+        target_script = os.path.join(install_dir, "damx_gui.py")
+        if not os.path.isfile(target_script):
+            target_script = os.path.abspath(__file__)
+
+        # Release IPC server so the restarted instance does not exit as a duplicate.
+        if hasattr(self, "_ipc_server") and self._ipc_server is not None:
+            self._ipc_server.close()
+            self._ipc_server = None
+        QLocalServer.removeServer(IPC_SERVER_NAME)
+
+        try:
+            env = os.environ.copy()
+            env.setdefault("QT_QPA_PLATFORM", "wayland;xcb")
+            subprocess.Popen(
+                [sys.executable, target_script],
+                cwd=os.path.dirname(target_script),
+                env=env,
+                start_new_session=True,
+            )
+        except Exception as e:
+            self._message("warning", "Erro ao reiniciar", f"Arquivos atualizados ({len(updated_files)}), mas falhou ao reiniciar: {e}")
+            return
+
+        self._quit_app()
 
     def _reinstall_menu_entry(self):
         dest_dir = os.path.expanduser("~/.local/share/applications")
