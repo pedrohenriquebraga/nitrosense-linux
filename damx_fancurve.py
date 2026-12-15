@@ -24,7 +24,7 @@ logger = logging.getLogger("DAMX-FanCurve")
 
 DEFAULT_CURVE_NAME = "Silenciosa"
 BUILTIN_CURVE_NAMES = ("Eco", "Silenciosa", "Normal", "Desempenho", "Turbo")
-MIN_ACOUSTIC_CAP = 80
+MIN_ACOUSTIC_CAP = 50
 MAX_ACOUSTIC_CAP = 100
 DEFAULT_ACOUSTIC_CAP = 80
 
@@ -116,6 +116,7 @@ class FanCurveManager:
             "minimum_change_interval_seconds": 3,
             "predictive_fan_enabled": True,
             "acoustic_cap": DEFAULT_ACOUSTIC_CAP,
+            "curve_acoustic_caps": {},
             "max_step_delta": 8,
             "manage_os_power_profile": False,
             "auto_power_switch": False,
@@ -144,36 +145,36 @@ class FanCurveManager:
                     [92, 76]
                 ],
                 "Silenciosa": [
-                    [40, 18],
-                    [58, 22],
-                    [68, 32],
-                    [76, 44],
-                    [84, 62],
-                    [92, 78]
+                    [40, 0],
+                    [56, 14],
+                    [68, 22],
+                    [78, 34],
+                    [85, 50],
+                    [92, 72]
                 ],
                 "Normal": [
-                    [40, 20],
-                    [60, 22],
-                    [70, 32],
-                    [80, 50],
-                    [88, 72],
-                    [92, 80]
+                    [40, 10],
+                    [58, 18],
+                    [68, 28],
+                    [76, 40],
+                    [83, 56],
+                    [90, 78]
                 ],
                 "Desempenho": [
-                    [40, 25],
-                    [62, 29],
-                    [72, 41],
-                    [80, 52],
-                    [86, 67],
-                    [92, 80]
+                    [40, 20],
+                    [60, 24],
+                    [72, 35],
+                    [80, 48],
+                    [86, 62],
+                    [92, 76]
                 ],
                 "Turbo": [
-                    [40, 35],
-                    [55, 55],
-                    [78, 58],
-                    [82, 70],
-                    [88, 76],
-                    [92, 80]
+                    [40, 24],
+                    [58, 34],
+                    [70, 48],
+                    [78, 60],
+                    [84, 72],
+                    [90, 80]
                 ]
             },
             "custom_curves": {
@@ -232,7 +233,7 @@ class FanCurveManager:
                         custom_curves = dict(defaults["custom_curves"])
 
                     ordered_presets = {
-                        name: saved_presets.get(name, defaults["presets"][name])
+                        name: defaults["presets"][name]
                         for name in BUILTIN_CURVE_NAMES
                     }
                     ordered_presets.update(custom_curves)
@@ -269,27 +270,34 @@ class FanCurveManager:
         except Exception as e:
             logger.error(f"Error saving fan curves: {e}")
 
-    def get_acoustic_cap(self) -> int:
-        raw = self.config.get("acoustic_cap", DEFAULT_ACOUSTIC_CAP)
+    def get_acoustic_cap(self, preset_name: Optional[str] = None) -> int:
+        caps = self.config.get("curve_acoustic_caps", {})
+        if preset_name and isinstance(caps, dict) and preset_name in caps:
+            raw = caps[preset_name]
+        else:
+            raw = self.config.get("acoustic_cap", DEFAULT_ACOUSTIC_CAP)
         try:
             val = int(raw)
         except (TypeError, ValueError):
             val = DEFAULT_ACOUSTIC_CAP
         return max(MIN_ACOUSTIC_CAP, min(MAX_ACOUSTIC_CAP, val))
 
-    def set_acoustic_cap(self, cap: int) -> int:
+    def set_acoustic_cap(self, cap: int, preset_name: Optional[str] = None) -> int:
         clamped = max(MIN_ACOUSTIC_CAP, min(MAX_ACOUSTIC_CAP, int(cap)))
-        self.config["acoustic_cap"] = clamped
+        if preset_name:
+            self.config.setdefault("curve_acoustic_caps", {})[preset_name] = clamped
+        else:
+            self.config["acoustic_cap"] = clamped
         self.save_config()
         return clamped
 
     def get_curve(self, preset_name: str) -> FanCurve:
-        cap = self.get_acoustic_cap()
+        cap = self.get_acoustic_cap(preset_name)
         pts = self.config.get("presets", {}).get(preset_name)
         if not pts:
             pts = self.get_default_presets()["presets"][DEFAULT_CURVE_NAME]
 
-        if preset_name not in self.config.get("custom_curves", {}) and cap != MIN_ACOUSTIC_CAP and pts:
+        if preset_name not in self.config.get("custom_curves", {}) and cap != DEFAULT_ACOUSTIC_CAP and pts:
             pts = self._adapt_points_to_cap(pts, cap)
 
         return FanCurve(preset_name, pts, max_cap=cap)
@@ -299,7 +307,7 @@ class FanCurveManager:
         """Scale built-in preset speeds smoothly so peak cooling adapts to the configured ceiling."""
         sorted_pts = sorted(points, key=lambda p: p[0])
         base_min = sorted_pts[0][1]
-        base_span = max(1, MIN_ACOUSTIC_CAP - base_min)
+        base_span = max(1, DEFAULT_ACOUSTIC_CAP - base_min)
         target_span = max(1, cap - base_min)
 
         adapted = []
@@ -312,13 +320,19 @@ class FanCurveManager:
             adapted.append([temp, max(0, min(cap, new_speed))])
         return adapted
 
-    def sync_preset_with_profile(self, profile: str) -> Optional[str]:
+    def sync_preset_with_profile(self, profile: str, preserve_turbo: bool = True) -> Optional[str]:
         """Align active fan curve preset with an Acer platform profile if sync_with_acer_mode is enabled."""
         if not self.config.get("sync_with_acer_mode", True):
             return None
         if self.config.get("selected_preset_cpu") in self.config.get("custom_curves", {}):
             return None
         target_preset = PROFILE_CURVE_MAP.get(profile.strip().lower())
+        if (
+            preserve_turbo
+            and profile.strip().lower() in ("balanced-performance", "performance")
+            and self.config.get("selected_preset_cpu") == "Turbo"
+        ):
+            return "Turbo"
         if target_preset and target_preset in self.config.get("presets", {}):
             changed = (
                 self.config.get("selected_preset_cpu") != target_preset
@@ -415,6 +429,9 @@ class FanCurveWorker:
         # Per-app curve override
         self.override_preset_name: Optional[str] = None
         self.paused = False
+        self._last_active_cpu_preset: Optional[str] = None
+        self._last_active_gpu_preset: Optional[str] = None
+        self._last_platform_profile: Optional[str] = None
 
     def start(self):
         with self._lock:
@@ -433,15 +450,28 @@ class FanCurveWorker:
             self._thread = None
             logger.info("FanCurveWorker thread stopped")
 
+    def reset_thermal_latch(self):
+        """Reset hysteresis reference temperatures and applied speed cache so a restored or newly selected curve/profile converges immediately."""
+        logger.info("FanCurveWorker: thermal latch reset (clearing applied speed & hysteresis cache)")
+        self.current_applied_cpu_speed = None
+        self.current_applied_gpu_speed = None
+        self.last_cpu_temp = 0.0
+        self.last_gpu_temp = 0.0
+        self.spin_down_hold_cpu = 0
+        self.spin_down_hold_gpu = 0
+
     def set_app_curve_override(self, preset_name: Optional[str]):
         """Sets a temporary fan curve triggered by an active application."""
         with self._lock:
             if preset_name and preset_name in self.curve_manager.config.get("presets", {}):
+                if self.override_preset_name != preset_name:
+                    self.reset_thermal_latch()
                 self.override_preset_name = preset_name
                 logger.info(f"Fan curve overridden by active application: '{preset_name}'")
             else:
                 if self.override_preset_name is not None:
                     logger.info("Fan curve override cleared. Restoring system curve.")
+                    self.reset_thermal_latch()
                 self.override_preset_name = None
 
     def get_status_snapshot(self) -> Dict[str, Any]:
@@ -458,7 +488,6 @@ class FanCurveWorker:
         silent_presets = {
             "Eco",
             "Silenciosa",
-            "Normal",
         }
         gamer_presets = {
             "Desempenho",
@@ -498,12 +527,12 @@ class FanCurveWorker:
         return {
             "mode": "balanced",
             "interval": 1.5,
-            "temp_alpha": 0.55,
-            "max_up_delta": 8,
-            "max_down_delta": 3,
-            "spin_down_ticks": 3,
-            "hysteresis": 2.5,
-            "min_speed_trigger": 2,
+            "temp_alpha": 0.35,
+            "max_up_delta": 5,
+            "max_down_delta": 2,
+            "spin_down_ticks": 4,
+            "hysteresis": 3.5,
+            "min_speed_trigger": 3,
         }
 
     def _apply_step_smoothing(
@@ -583,6 +612,16 @@ class FanCurveWorker:
                     active_cpu_preset = cfg.get("selected_preset_cpu", DEFAULT_CURVE_NAME)
                     active_gpu_preset = active_cpu_preset if sync_curves else cfg.get("selected_preset_gpu", DEFAULT_CURVE_NAME)
 
+                if (
+                    active_cpu_preset != self._last_active_cpu_preset
+                    or active_gpu_preset != self._last_active_gpu_preset
+                    or current_profile != self._last_platform_profile
+                ):
+                    self.reset_thermal_latch()
+                    self._last_active_cpu_preset = active_cpu_preset
+                    self._last_active_gpu_preset = active_gpu_preset
+                    self._last_platform_profile = current_profile
+
                 dynamics = self._get_acoustic_dynamics(active_cpu_preset, current_profile)
                 interval = float(dynamics["interval"])
                 hysteresis = float(dynamics["hysteresis"])
@@ -601,13 +640,14 @@ class FanCurveWorker:
                     else:
                         self._ema_gpu_temp = alpha * gpu_t + (1.0 - alpha) * self._ema_gpu_temp
 
-                    # In gamer mode (or high-temp safety), never delay reaction to sharp temp spikes
-                    if dynamics["mode"] == "gamer" or cpu_t >= 85.0:
+                    # Use EMA-filtered temperature to prevent 1-second turbo/sensor spikes from blasting the fans;
+                    # only blend raw temp once the sustained EMA itself reaches 85°C+.
+                    if self._ema_cpu_temp >= 85.0:
                         eval_cpu_t = max(cpu_t, self._ema_cpu_temp)
                     else:
                         eval_cpu_t = self._ema_cpu_temp
 
-                    if dynamics["mode"] == "gamer" or gpu_t >= 85.0:
+                    if self._ema_gpu_temp >= 85.0:
                         eval_gpu_t = max(gpu_t, self._ema_gpu_temp)
                     else:
                         eval_gpu_t = self._ema_gpu_temp
@@ -631,23 +671,33 @@ class FanCurveWorker:
                 raw_target_cpu = cpu_curve.get_speed(eval_cpu_t)
                 raw_target_gpu = gpu_curve.get_speed(eval_gpu_t)
 
-                # Spin-down delay (only when smoothing is active)
+                # Asymmetric hysteresis + spin-down delay (only when smoothing is active)
+                # Hold spin-downs within the hysteresis band to prevent thermal ping-pong,
+                # only bypassing for large drops (>= 15%, e.g. post-cooldown or preset change).
                 if use_smoothing:
                     if self.current_applied_cpu_speed is not None and raw_target_cpu < self.current_applied_cpu_speed:
-                        if self.spin_down_hold_cpu > 0:
+                        cpu_drop = self.current_applied_cpu_speed - raw_target_cpu
+                        if self.last_cpu_temp > 0 and cpu_drop < 15 and eval_cpu_t > self.last_cpu_temp - hysteresis:
+                            raw_target_cpu = self.current_applied_cpu_speed
+                            self.spin_down_hold_cpu = spin_down_ticks
+                        elif self.spin_down_hold_cpu > 0:
                             self.spin_down_hold_cpu -= 1
                             raw_target_cpu = self.current_applied_cpu_speed
                         else:
-                            self.spin_down_hold_cpu = spin_down_ticks
+                            self.spin_down_hold_cpu = 0
                     else:
                         self.spin_down_hold_cpu = spin_down_ticks
 
                     if self.current_applied_gpu_speed is not None and raw_target_gpu < self.current_applied_gpu_speed:
-                        if self.spin_down_hold_gpu > 0:
+                        gpu_drop = self.current_applied_gpu_speed - raw_target_gpu
+                        if self.last_gpu_temp > 0 and gpu_drop < 15 and eval_gpu_t > self.last_gpu_temp - hysteresis:
+                            raw_target_gpu = self.current_applied_gpu_speed
+                            self.spin_down_hold_gpu = spin_down_ticks
+                        elif self.spin_down_hold_gpu > 0:
                             self.spin_down_hold_gpu -= 1
                             raw_target_gpu = self.current_applied_gpu_speed
                         else:
-                            self.spin_down_hold_gpu = spin_down_ticks
+                            self.spin_down_hold_gpu = 0
                     else:
                         self.spin_down_hold_gpu = spin_down_ticks
 
@@ -655,13 +705,13 @@ class FanCurveWorker:
                 if use_smoothing:
                     cpu_max_up_delta = int(dynamics["max_up_delta"])
                     gpu_max_up_delta = int(dynamics["max_up_delta"])
-                    if cpu_t >= 90.0:
+                    if eval_cpu_t >= 90.0:
                         cpu_max_up_delta = max(cpu_max_up_delta, 24)
-                    elif cpu_t >= 85.0:
+                    elif eval_cpu_t >= 85.0:
                         cpu_max_up_delta = max(cpu_max_up_delta, 16)
-                    if gpu_t >= 90.0:
+                    if eval_gpu_t >= 90.0:
                         gpu_max_up_delta = max(gpu_max_up_delta, 24)
-                    elif gpu_t >= 85.0:
+                    elif eval_gpu_t >= 85.0:
                         gpu_max_up_delta = max(gpu_max_up_delta, 16)
                     target_cpu_speed = self._apply_step_smoothing(
                         self.current_applied_cpu_speed,
@@ -675,9 +725,11 @@ class FanCurveWorker:
                         gpu_max_up_delta,
                         int(dynamics["max_down_delta"]),
                     )
+                    target_cpu_speed = min(cpu_curve.max_cap, target_cpu_speed)
+                    target_gpu_speed = min(gpu_curve.max_cap, target_gpu_speed)
                 else:
-                    target_cpu_speed = raw_target_cpu
-                    target_gpu_speed = raw_target_gpu
+                    target_cpu_speed = min(cpu_curve.max_cap, raw_target_cpu)
+                    target_gpu_speed = min(gpu_curve.max_cap, raw_target_gpu)
 
                 self._status_snapshot = {
                     "control_active": True,
@@ -698,7 +750,7 @@ class FanCurveWorker:
                 }
 
                 should_update = False
-                safety_override = cpu_t >= 85.0 or gpu_t >= 85.0
+                safety_override = eval_cpu_t >= 85.0 or eval_gpu_t >= 85.0
                 if self.current_applied_cpu_speed is None or self.current_applied_gpu_speed is None:
                     should_update = True
                 else:
@@ -706,27 +758,60 @@ class FanCurveWorker:
                     gpu_speed_diff = abs(target_gpu_speed - self.current_applied_gpu_speed)
                     cpu_temp_diff = abs(eval_cpu_t - self.last_cpu_temp)
                     gpu_temp_diff = abs(eval_gpu_t - self.last_gpu_temp)
+                    cpu_ramping_up = target_cpu_speed > self.current_applied_cpu_speed
+                    gpu_ramping_up = target_gpu_speed > self.current_applied_gpu_speed
 
-                    if cpu_speed_diff > 0 or gpu_speed_diff > 0:
+                    if cpu_speed_diff >= min_speed_trigger or gpu_speed_diff >= min_speed_trigger:
                         if (
-                            cpu_temp_diff >= hysteresis
+                            safety_override
+                            or cpu_temp_diff >= hysteresis
                             or gpu_temp_diff >= hysteresis
-                            or cpu_speed_diff >= min_speed_trigger
-                            or gpu_speed_diff >= min_speed_trigger
+                            or (cpu_ramping_up and (cpu_temp_diff >= 1.5 or cpu_speed_diff >= 5))
+                            or (gpu_ramping_up and (gpu_temp_diff >= 1.5 or gpu_speed_diff >= 5))
+                            or (not cpu_ramping_up and cpu_speed_diff >= min_speed_trigger)
+                            or (not gpu_ramping_up and gpu_speed_diff >= min_speed_trigger)
                         ):
                             should_update = True
 
                 minimum_interval = max(0.0, float(cfg.get("minimum_change_interval_seconds", 3)))
                 interval_elapsed = time.monotonic() - self.last_fan_command_at
+                keepalive_due = (
+                    not should_update
+                    and self.current_applied_cpu_speed is not None
+                    and self.current_applied_gpu_speed is not None
+                    and interval_elapsed >= 12.0
+                )
                 if should_update and (safety_override or minimum_interval == 0 or interval_elapsed >= minimum_interval):
+                    prev_cpu_speed = self.current_applied_cpu_speed
+                    prev_gpu_speed = self.current_applied_gpu_speed
+                    logger.info(
+                        f"FanCurve apply: curve=({active_cpu_preset}/{active_gpu_preset}) profile={current_profile} "
+                        f"raw=({cpu_t:.1f}°C,{gpu_t:.1f}°C) eval=({eval_cpu_t:.1f}°C,{eval_gpu_t:.1f}°C) "
+                        f"target=({target_cpu_speed}%,{target_gpu_speed}%) prev=({prev_cpu_speed},{prev_gpu_speed}) "
+                        f"safety={safety_override}"
+                    )
                     self.hardware.set_fan_speed(target_cpu_speed, target_gpu_speed)
                     self.current_applied_cpu_speed = target_cpu_speed
                     self.current_applied_gpu_speed = target_gpu_speed
-                    self.last_cpu_temp = eval_cpu_t
-                    self.last_gpu_temp = eval_gpu_t
+                    # Update reference temp on initial apply, ramp-up, or once spin-down reaches raw_target
+                    if prev_cpu_speed is None or target_cpu_speed > prev_cpu_speed or target_cpu_speed == raw_target_cpu:
+                        self.last_cpu_temp = eval_cpu_t
+                    if prev_gpu_speed is None or target_gpu_speed > prev_gpu_speed or target_gpu_speed == raw_target_gpu:
+                        self.last_gpu_temp = eval_gpu_t
                     self.last_fan_command_at = time.monotonic()
                     self._fan_command_count += 1
                     self._status_snapshot["command_count"] = self._fan_command_count
+                elif keepalive_due:
+                    logger.info(
+                        f"FanCurve keepalive: curve=({active_cpu_preset}/{active_gpu_preset}) "
+                        f"holding=({self.current_applied_cpu_speed}%,{self.current_applied_gpu_speed}%) "
+                        f"raw=({cpu_t:.1f}°C,{gpu_t:.1f}°C)"
+                    )
+                    self.hardware.set_fan_speed(
+                        self.current_applied_cpu_speed,
+                        self.current_applied_gpu_speed,
+                    )
+                    self.last_fan_command_at = time.monotonic()
 
             except Exception as e:
                 logger.error(f"Error in fan curve worker: {e}")

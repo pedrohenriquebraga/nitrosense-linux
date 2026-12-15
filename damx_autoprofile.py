@@ -329,8 +329,27 @@ class AppProfileWatcher:
 
                 elif not matched_rule and self.active_rule is not None:
                     closed_rule = self.active_rule
-                    logger.info(f"Target app closed ({closed_rule.get('name')}). Checking post-game cooldown.")
+                    logger.info(f"Target app closed ({closed_rule.get('name')}). Restoring previous profile.")
                     self.active_rule = None
+
+                    fan_cfg = getattr(self, "_fan_config", {})
+                    restore_prof = (
+                        self.previous_profile
+                        or self.rule_manager.config.get("default_profile")
+                        or "balanced"
+                    )
+                    self.previous_profile = None
+
+                    ok, msg = self.hardware.set_thermal_profile(restore_prof, allow_prompt=False)
+                    if not ok:
+                        logger.warning(f"Failed to restore previous profile '{restore_prof}': {msg}")
+                    else:
+                        logger.info(f"Restored thermal profile to '{restore_prof}'")
+                    self.hardware.apply_cpu_tuning_for_profile(restore_prof, fan_cfg)
+
+                    if self.curve_worker:
+                        self.curve_worker.set_app_curve_override(None)
+
                     if self.on_app_changed:
                         try:
                             self.on_app_changed(None)
@@ -338,7 +357,6 @@ class AppProfileWatcher:
                             pass
 
                     # --- Resfriamento Pós-Jogo (#2) ---
-                    fan_cfg = getattr(self, "_fan_config", {})
                     cooldown_enabled = fan_cfg.get("postgame_cooldown_enabled", True)
                     cooldown_secs = float(fan_cfg.get("postgame_cooldown_seconds", 45))
                     max_temp = float(fan_cfg.get("postgame_cooldown_max_temp", 60.0))
@@ -348,47 +366,42 @@ class AppProfileWatcher:
                         logger.info(
                             f"Iniciando resfriamento pós-jogo: {fan_pct}% por até {cooldown_secs:.0f}s ou até <{max_temp:.0f}°C"
                         )
+                        was_paused = self.curve_worker.paused if self.curve_worker else False
+                        if self.curve_worker:
+                            self.curve_worker.paused = True
                         try:
-                            self.hardware.set_fan_speed(fan_pct, fan_pct)
-                        except Exception as e:
-                            logger.warning(f"Não foi possível ajustar ventoinhas no cooldown: {e}")
-
-                        cooldown_start = time.monotonic()
-                        while self.running and (time.monotonic() - cooldown_start) < cooldown_secs:
-                            # If another app matched during cooldown, stop immediately
-                            procs_cd = self._get_running_process_signatures()
-                            if self._match_rule(procs_cd) is not None:
-                                logger.info("Novo app detectado durante cooldown — interrompendo resfriamento.")
-                                break
-                            # Stop early if temps are already cool
                             try:
-                                temps = self.hardware.get_temperatures()
-                                cpu_t = float(temps.get("cpu") or 999)
-                                gpu_t = float(temps.get("gpu") or 999)
-                                if cpu_t < max_temp and gpu_t < max_temp:
-                                    logger.info(
-                                        f"Cooldown encerrado: CPU={cpu_t:.1f}°C GPU={gpu_t:.1f}°C < {max_temp:.0f}°C"
-                                    )
+                                self.hardware.set_fan_speed(fan_pct, fan_pct)
+                                if self.curve_worker:
+                                    self.curve_worker.current_applied_cpu_speed = fan_pct
+                                    self.curve_worker.current_applied_gpu_speed = fan_pct
+                            except Exception as e:
+                                logger.warning(f"Não foi possível ajustar ventoinhas no cooldown: {e}")
+
+                            cooldown_start = time.monotonic()
+                            while self.running and (time.monotonic() - cooldown_start) < cooldown_secs:
+                                # If another app matched during cooldown, stop immediately
+                                procs_cd = self._get_running_process_signatures()
+                                if self._match_rule(procs_cd) is not None:
+                                    logger.info("Novo app detectado durante cooldown — interrompendo resfriamento.")
                                     break
-                            except Exception:
-                                pass
-                            time.sleep(2.0)
-
-                    # Restore default profile + clear curve override
-                    default_prof = self.rule_manager.config.get("default_profile") or self.previous_profile or "balanced"
-                    ok, msg = self.hardware.set_thermal_profile(default_prof, allow_prompt=False)
-                    if not ok:
-                        logger.warning(f"Failed to restore default profile '{default_prof}': {msg}")
-                    self.hardware.apply_cpu_tuning_for_profile(default_prof, fan_cfg)
-
-                    if self.curve_worker:
-                        self.curve_worker.set_app_curve_override(None)
-
-                    if self.on_app_changed and self.active_rule is None:
-                        try:
-                            self.on_app_changed(None)
-                        except Exception:
-                            pass
+                                # Stop early if temps are already cool
+                                try:
+                                    temps = self.hardware.get_temperatures()
+                                    cpu_t = float(temps.get("cpu") or 999)
+                                    gpu_t = float(temps.get("gpu") or 999)
+                                    if cpu_t < max_temp and gpu_t < max_temp:
+                                        logger.info(
+                                            f"Cooldown encerrado: CPU={cpu_t:.1f}°C GPU={gpu_t:.1f}°C < {max_temp:.0f}°C"
+                                        )
+                                        break
+                                except Exception:
+                                    pass
+                                time.sleep(2.0)
+                        finally:
+                            if self.curve_worker:
+                                self.curve_worker.reset_thermal_latch()
+                                self.curve_worker.paused = was_paused
 
             except Exception as e:
                 logger.error(f"Error in watcher loop: {e}")

@@ -10,9 +10,61 @@ import glob
 import json
 import socket
 import logging
+from logging.handlers import RotatingFileHandler
 from typing import Dict, List, Optional, Tuple, Any
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+def get_damx_log_dir() -> str:
+    """Return the persistent DAMX log directory, falling back to /tmp if unwritable."""
+    primary = os.path.expanduser("~/.config/damx/logs")
+    try:
+        os.makedirs(primary, exist_ok=True)
+        return primary
+    except OSError:
+        fallback = f"/tmp/damx-logs-{os.getuid()}"
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+def get_damx_log_path() -> str:
+    return os.path.join(get_damx_log_dir(), "damx.log")
+
+
+def setup_damx_logging(level: int = logging.INFO) -> str:
+    """Configure unified rotating file + console logging for all DAMX modules."""
+    root = logging.getLogger()
+    log_path = get_damx_log_path()
+    if getattr(root, "_damx_logging_configured", False):
+        return log_path
+
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    root.setLevel(level)
+
+    if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler) for h in root.handlers):
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(formatter)
+        root.addHandler(stream_handler)
+
+    try:
+        file_handler = RotatingFileHandler(
+            log_path,
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        root.addHandler(file_handler)
+    except OSError:
+        pass
+
+    root._damx_logging_configured = True
+    return log_path
+
+
+setup_damx_logging()
 logger = logging.getLogger("DAMX-Core")
 
 class DAMXHardwareController:
@@ -257,14 +309,17 @@ class DAMXHardwareController:
     def set_thermal_profile(self, profile: str, allow_prompt: bool = True) -> Tuple[bool, str]:
         """Set performance / thermal profile without prompting for password when configured."""
         target_profile = self.resolve_profile_name(profile)
+        logger.info(f"Action: set_thermal_profile requested='{profile}' resolved='{target_profile}'")
 
         # 1. Try DAMX-Daemon socket (no privileges needed)
         sock_resp = self.send_socket_command("set_thermal_profile", target_profile)
         if sock_resp and sock_resp.get("success"):
+            logger.info(f"Action: set_thermal_profile='{target_profile}' applied via DAMX-Daemon")
             return True, f"Perfil alterado para '{target_profile}' via DAMX-Daemon"
 
         if not os.path.exists(self.profile_path):
             self._software_profile = target_profile
+            logger.info(f"Action: set_thermal_profile='{target_profile}' applied in software mode")
             return True, f"Modo '{target_profile}' selecionado no app (driver Linuwu-Sense ausente)"
 
         data = (target_profile + "\n").encode()
@@ -273,10 +328,12 @@ class DAMXHardwareController:
         try:
             with open(self.profile_path, "w") as f:
                 f.write(target_profile + "\n")
+            logger.info(f"Action: set_thermal_profile='{target_profile}' applied via sysfs")
             return True, f"Perfil alterado para '{target_profile}'"
         except PermissionError:
             pass
         except Exception as e:
+            logger.error(f"Action: set_thermal_profile='{target_profile}' failed: {e}")
             return False, f"Erro ao escrever perfil: {e}"
 
         # 3. Try sudo -n tee (non-interactive, works after damx_setup_nopasswd.py)
@@ -401,17 +458,20 @@ class DAMXHardwareController:
         # 1. Try DAMX-Daemon socket
         sock_resp = self.send_socket_command("set_fan_speed", {"cpu": cpu_pct, "gpu": gpu_pct})
         if sock_resp and sock_resp.get("success"):
+            logger.info(f"Action: set_fan_speed CPU={cpu_pct}% GPU={gpu_pct}% via DAMX-Daemon")
             return True, f"Fans ajustadas para CPU: {cpu_pct}%, GPU: {gpu_pct}% via Daemon"
 
         if not self.fan_speed_path:
             self.fan_speed_path = self._find_fan_speed_path()
         if not self.fan_speed_path or not os.path.exists(self.fan_speed_path):
+            logger.warning("Action: set_fan_speed failed — fan_speed sysfs path not found")
             return False, "Caminho de controle de ventoinhas não encontrado no sistema"
 
         # 2. Try direct write (works if udev rule already set group+permissions)
         try:
             with open(self.fan_speed_path, "w") as f:
                 f.write(val_str + "\n")
+            logger.info(f"Action: set_fan_speed CPU={cpu_pct}% GPU={gpu_pct}% via sysfs")
             return True, f"Velocidades ajustadas: CPU {cpu_pct}%, GPU {gpu_pct}%"
         except PermissionError:
             pass

@@ -10,6 +10,7 @@ import math
 import time
 import json
 import re
+import fcntl
 import socket
 import logging
 import glob
@@ -72,7 +73,7 @@ if "--set-mode" in sys.argv:
                 sys.exit(1)
 
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QPushButton, QCheckBox, QComboBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QLineEdit,
     QFormLayout, QMessageBox, QGroupBox, QFrame, QRadioButton,
@@ -602,7 +603,7 @@ class FanCurvePlotWidget(QWidget):
             self.setCursor(Qt.CursorShape.CrossCursor)
 
     def set_acoustic_cap(self, cap: int):
-        self.acoustic_cap = max(80, min(100, int(cap)))
+        self.acoustic_cap = max(50, min(100, int(cap)))
         self.update()
 
     def set_curve_points(self, points: List[Tuple[int, int]], name: str = ""):
@@ -1397,6 +1398,7 @@ class MainWindow(QMainWindow):
         )
         self.watcher.set_fan_config(self.curve_manager.config)
 
+        self._virtual_turbo_active: bool = False
         self.mode_buttons: Dict[str, QPushButton] = {}
         self.tray_mode_actions: Dict[str, QAction] = {}
         self.tray_preset_actions: Dict[str, QAction] = {}
@@ -1508,8 +1510,11 @@ class MainWindow(QMainWindow):
         }
 
         available = self.hardware.get_available_profiles()
+        display_profiles = list(available)
+        if "turbo" not in display_profiles:
+            display_profiles.append("turbo")
         current_prof = self.hardware.get_current_profile()
-        for prof in available:
+        for prof in display_profiles:
             label = profile_labels.get(prof, prof.upper())
             btn = QPushButton(label)
             btn.setProperty("class", "modePill")
@@ -1935,7 +1940,7 @@ class MainWindow(QMainWindow):
 
         # Fan Curve Plot
         self.curve_plot = FanCurvePlotWidget(self)
-        self.curve_plot.set_acoustic_cap(self.curve_manager.get_acoustic_cap())
+        self.curve_plot.set_acoustic_cap(self.curve_manager.get_acoustic_cap(current_preset))
         initial_curve = self.curve_manager.get_curve(current_preset)
         self.curve_plot.set_curve_points(initial_curve.points, current_preset)
         layout.addWidget(self.curve_plot)
@@ -2397,11 +2402,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(power_group)
 
         # ── 4. Acoustic cap ───────────────────────────────────────────────────
-        cap_group = QGroupBox("TETO ACÚSTICO DAS VENTOINHAS (80% – 100%)")
+        cap_group = QGroupBox("TETO ACÚSTICO DAS VENTOINHAS (50% – 100%)")
         cg_layout = _group_layout(cap_group, 10)
         cg_sub = QLabel(
-            "Defina o limite máximo de rotação das ventoinhas nas curvas "
-            "(mínimo 80% para segurança térmica, máximo 100% para fluxo total):"
+            "Defina o limite máximo de rotação das ventoinhas para cada curva "
+            "(mínimo 50%, máximo 100% para fluxo total):"
         )
         cg_sub.setStyleSheet("color: #8c95a6;")
         cg_sub.setWordWrap(True)
@@ -2410,9 +2415,22 @@ class MainWindow(QMainWindow):
         cap_row = QHBoxLayout()
         cap_row.setSpacing(14)
 
-        current_cap = self.curve_manager.get_acoustic_cap()
+        self.cap_preset_combo = QComboBox()
+        self.cap_preset_combo.setMinimumWidth(150)
+        for source_name in self.curve_manager.config.get("presets", {}).keys():
+            self.cap_preset_combo.addItem(translate(source_name, self.ui_language), source_name)
+        initial_cap_preset = self._curve_preset_name()
+        cap_p_idx = self.cap_preset_combo.findData(initial_cap_preset)
+        if cap_p_idx >= 0:
+            self.cap_preset_combo.setCurrentIndex(cap_p_idx)
+        self.cap_preset_combo.currentIndexChanged.connect(
+            lambda _idx: self._sync_acoustic_cap_widgets(self.cap_preset_combo.currentData())
+        )
+        cap_row.addWidget(self.cap_preset_combo)
+
+        current_cap = self.curve_manager.get_acoustic_cap(initial_cap_preset)
         self.acoustic_cap_slider = QSlider(Qt.Orientation.Horizontal)
-        self.acoustic_cap_slider.setRange(80, 100)
+        self.acoustic_cap_slider.setRange(50, 100)
         self.acoustic_cap_slider.setValue(current_cap)
         self.acoustic_cap_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.acoustic_cap_slider.setTickInterval(5)
@@ -2420,7 +2438,7 @@ class MainWindow(QMainWindow):
         cap_row.addWidget(self.acoustic_cap_slider, 1)
 
         self.acoustic_cap_spin = QSpinBox()
-        self.acoustic_cap_spin.setRange(80, 100)
+        self.acoustic_cap_spin.setRange(50, 100)
         self.acoustic_cap_spin.setValue(current_cap)
         self.acoustic_cap_spin.setSuffix(" %")
         self.acoustic_cap_spin.setFixedWidth(90)
@@ -2563,33 +2581,54 @@ class MainWindow(QMainWindow):
         self.minimize_to_tray_cb.toggled.connect(self._toggle_minimize_to_tray)
         ag_layout.addWidget(self.minimize_to_tray_cb)
 
-        btn_sys_row = QHBoxLayout()
-        btn_sys_row.setSpacing(10)
+        ag_layout.addSpacing(4)
+
+        actions_grid = QGridLayout()
+        actions_grid.setHorizontalSpacing(12)
+        actions_grid.setVerticalSpacing(10)
+        actions_grid.setColumnStretch(0, 1)
+        actions_grid.setColumnStretch(1, 1)
+
         self.update_app_btn = QPushButton("Atualizar e Reiniciar App")
         self.update_app_btn.setProperty("class", "cyanVivid")
+        self.update_app_btn.setMinimumHeight(36)
         self.update_app_btn.setToolTip(
             "Copia as alterações recentes do projeto DAMX-ProfileManager para a instalação local e reinicia o app."
         )
         self.update_app_btn.clicked.connect(self._update_and_restart_app)
-        btn_sys_row.addWidget(self.update_app_btn)
+        actions_grid.addWidget(self.update_app_btn, 0, 0)
 
-        self.reinstall_menu_btn = QPushButton("Atualizar / Reinstalar Atalho no Menu de Aplicativos")
-        self.reinstall_menu_btn.clicked.connect(self._reinstall_menu_entry)
-        btn_sys_row.addWidget(self.reinstall_menu_btn)
-        ag_layout.addLayout(btn_sys_row)
-
-        btn_sys_row2 = QHBoxLayout()
-        btn_sys_row2.setSpacing(10)
         self.install_widget_btn = QPushButton("Instalar Widget no Painel do KDE Plasma")
         self.install_widget_btn.setProperty("class", "cyanVivid")
+        self.install_widget_btn.setMinimumHeight(36)
         self.install_widget_btn.clicked.connect(self._install_plasma_widget)
-        btn_sys_row2.addWidget(self.install_widget_btn)
+        actions_grid.addWidget(self.install_widget_btn, 0, 1)
+
+        self.reinstall_menu_btn = QPushButton("Atualizar Atalho no Menu de Aplicativos")
+        self.reinstall_menu_btn.setMinimumHeight(36)
+        self.reinstall_menu_btn.clicked.connect(self._reinstall_menu_entry)
+        actions_grid.addWidget(self.reinstall_menu_btn, 1, 0)
+
+        self.clear_cache_btn = QPushButton("Limpar Caches e Arquivos Temporários")
+        self.clear_cache_btn.setMinimumHeight(36)
+        self.clear_cache_btn.setToolTip(
+            "Remove caches Python (__pycache__), arquivos temporários em /tmp/damx-* e logs rotacionados antigos."
+        )
+        self.clear_cache_btn.clicked.connect(self._clear_app_caches)
+        actions_grid.addWidget(self.clear_cache_btn, 1, 1)
+
+        ag_layout.addLayout(actions_grid)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("background-color: #1e232e; max-height: 1px; margin-top: 4px; margin-bottom: 2px;")
+        ag_layout.addWidget(sep)
 
         self.quit_app_btn = QPushButton("Encerrar Completamente")
         self.quit_app_btn.setProperty("class", "delBtn")
+        self.quit_app_btn.setMinimumHeight(36)
         self.quit_app_btn.clicked.connect(self._quit_app)
-        btn_sys_row2.addWidget(self.quit_app_btn)
-        ag_layout.addLayout(btn_sys_row2)
+        ag_layout.addWidget(self.quit_app_btn)
 
         layout.addWidget(auto_group)
         layout.addStretch()
@@ -3018,6 +3057,7 @@ class MainWindow(QMainWindow):
         self.curve_manager.save_config()
 
         curve = self.curve_manager.get_curve(preset_name)
+        self._sync_acoustic_cap_widgets(preset_name)
         self.curve_plot.set_curve_points(curve.points, preset_name)
         self._update_preset_info_text(preset_name)
 
@@ -3032,6 +3072,7 @@ class MainWindow(QMainWindow):
             self._set_curve_preset_name(preset_name)
             self.preset_combo.blockSignals(False)
             curve = self.curve_manager.get_curve(preset_name)
+            self._sync_acoustic_cap_widgets(preset_name)
             self.curve_plot.set_curve_points(curve.points, preset_name)
             self._update_preset_info_text(preset_name)
         self.home_preset_lbl.setText(f"Curva Ativa: {preset_name}")
@@ -3043,7 +3084,7 @@ class MainWindow(QMainWindow):
         if override and override in self.curve_manager.config.get("presets", {}):
             self._display_curve_preset(override)
             return
-        synced = self.curve_manager.sync_preset_with_profile(profile)
+        synced = self.curve_manager.sync_preset_with_profile(profile, preserve_turbo=self._virtual_turbo_active)
         if synced:
             self._display_curve_preset(synced)
 
@@ -3056,6 +3097,9 @@ class MainWindow(QMainWindow):
         self._power_enforce_until = 0.0
         ok, msg = self.hardware.set_thermal_profile(profile)
         if ok:
+            self._virtual_turbo_active = (
+                profile == "turbo" and "turbo" not in self.hardware.get_available_profiles()
+            )
             self._remember_manual_profile(profile)
             self._remember_power_state_for_manual_override()
             if self.curve_manager.config.get("manage_os_power_profile", False):
@@ -3222,35 +3266,50 @@ class MainWindow(QMainWindow):
         self.hardware.set_fan_speed(0, 0)
         self._message("information",  "Modo Automático", "Velocidade das fans restaurada para o controle automático da BIOS/DAMX.")
 
-    def _on_acoustic_cap_changed(self, value: int):
-        cap = self.curve_manager.set_acoustic_cap(value)
-
-        if self.acoustic_cap_slider.value() != cap:
+    def _sync_acoustic_cap_widgets(self, preset_name: Optional[str] = None):
+        target_preset = preset_name or self._curve_preset_name()
+        if hasattr(self, "cap_preset_combo"):
+            idx = self.cap_preset_combo.findData(target_preset)
+            if idx >= 0 and self.cap_preset_combo.currentIndex() != idx:
+                self.cap_preset_combo.blockSignals(True)
+                self.cap_preset_combo.setCurrentIndex(idx)
+                self.cap_preset_combo.blockSignals(False)
+        cap = self.curve_manager.get_acoustic_cap(target_preset)
+        if hasattr(self, "acoustic_cap_slider") and self.acoustic_cap_slider.value() != cap:
             self.acoustic_cap_slider.blockSignals(True)
             self.acoustic_cap_slider.setValue(cap)
             self.acoustic_cap_slider.blockSignals(False)
-        if self.acoustic_cap_spin.value() != cap:
+        if hasattr(self, "acoustic_cap_spin") and self.acoustic_cap_spin.value() != cap:
             self.acoustic_cap_spin.blockSignals(True)
             self.acoustic_cap_spin.setValue(cap)
             self.acoustic_cap_spin.blockSignals(False)
+        if hasattr(self, "home_cap_lbl"):
+            self.home_cap_lbl.setText(f"Teto Acústico ({target_preset}): Máximo {cap}% RPM")
+        if hasattr(self, "curve_plot") and target_preset == self._curve_preset_name():
+            self.curve_plot.set_acoustic_cap(cap)
 
-        self.home_cap_lbl.setText(f"Teto Acústico: Máximo {cap}% RPM")
-        self.curve_plot.set_acoustic_cap(cap)
+    def _on_acoustic_cap_changed(self, value: int):
+        target_preset = (
+            self.cap_preset_combo.currentData()
+            if hasattr(self, "cap_preset_combo") and self.cap_preset_combo.currentData()
+            else self._curve_preset_name()
+        )
+        cap = self.curve_manager.set_acoustic_cap(value, target_preset)
+        self._sync_acoustic_cap_widgets(target_preset)
 
-        active_preset = self._curve_preset_name()
-        curve = self.curve_manager.get_curve(active_preset)
-        self.curve_plot.set_curve_points(curve.points, active_preset)
-
-        self._update_preset_info_text(active_preset)
+        if target_preset == self._curve_preset_name():
+            curve = self.curve_manager.get_curve(target_preset)
+            self.curve_plot.set_curve_points(curve.points, target_preset)
+            self._update_preset_info_text(target_preset)
 
     def _update_preset_info_text(self, preset_name: str):
-        cap_val = self.curve_manager.get_acoustic_cap()
+        cap_val = self.curve_manager.get_acoustic_cap(preset_name)
         descriptions = {
             "Eco": "<b>Modo Eco (Economia de Energia):</b> Mantém as ventoinhas desligadas ou em rotação mínima (0–12% até 55°C), reduzindo o consumo da bateria e atuando apenas quando a temperatura sobe.",
-            "Silenciosa": "<b>Modo Silencioso (Quiet):</b> Fluxo laminar inaudível em tarefas leves (18–22% até 58°C) com rampa ultra-suave contra picos curtos, dissipando o calor com alta eficiência.",
-            "Normal": "<b>Modo Normal (Equilibrado):</b> Rotação constante e discreta (20–22% até 60°C, 32% em 70°C) sem picos bruscos, ideal para uso diário, trabalho e estudos.",
-            "Desempenho": f"<b>Modo Desempenho (Stealth Gaming):</b> Base contínua imperceptível (~28–32%) com aceleração rápida sob carga para evitar aquecimento, adaptando-se até o teto configurado de {cap_val}%.",
-            "Turbo": f"<b>Modo Turbo (Máxima Refrigeração):</b> Fluxo de ar firme (~55–58% base) com resposta imediata de até {cap_val}% para sessões intensas de jogos e renderização.",
+            "Silenciosa": "<b>Modo Silencioso (Quiet):</b> Ventoinhas desligadas ou inaudíveis em tarefas leves (0–14% até 56°C, 22% em 68°C) com rampa suave, priorizando o máximo silêncio.",
+            "Normal": "<b>Modo Normal (Equilibrado):</b> Rotação discreta para escritório e uso em público (12–18% até 62°C, 28% em 72°C), mantendo refrigeração firme sob carga até 80%.",
+            "Desempenho": f"<b>Modo Desempenho (Stealth Gaming):</b> Versão bem mais silenciosa do Turbo (20–24% até 60°C, ~48% em 80°C) com rampa suave para conforto auditivo, chegando até {cap_val}% em picos térmicos.",
+            "Turbo": f"<b>Modo Turbo (Máxima Refrigeração):</b> Base confortável em cargas leves (24–34% até 58°C) com resfriamento firme sob carga intensa (60–{cap_val}% a partir de 78°C).",
             "Personalizado": f"<b>Curva Personalizada:</b> Defina seus próprios pontos de temperatura e velocidade livremente (limitado a {cap_val}% máx)."
         }
         desc = descriptions.get(preset_name, "Curva de ventoinha com amortecimento acústico.")
@@ -3292,6 +3351,11 @@ class MainWindow(QMainWindow):
 
     def _refresh_metrics(self):
         curr_prof = self.hardware.get_current_profile()
+        if self._virtual_turbo_active:
+            if curr_prof in ("balanced-performance", "performance"):
+                curr_prof = "turbo"
+            else:
+                self._virtual_turbo_active = False
         self.status_label.setText(f"MODO: {curr_prof.upper()}")
 
         if curr_prof in self.mode_buttons and not self.mode_buttons[curr_prof].isChecked():
@@ -3308,6 +3372,11 @@ class MainWindow(QMainWindow):
 
         self._evaluate_power_auto_switch(on_ac, bat_pct)
         curr_prof = self.hardware.get_current_profile()
+        if self._virtual_turbo_active:
+            if curr_prof in ("balanced-performance", "performance"):
+                curr_prof = "turbo"
+            else:
+                self._virtual_turbo_active = False
         self.status_label.setText(f"MODO: {curr_prof.upper()}")
         if curr_prof in self.mode_buttons and not self.mode_buttons[curr_prof].isChecked():
             self.mode_buttons[curr_prof].setChecked(True)
@@ -3902,6 +3971,11 @@ if (!alreadyAdded) {
         self.watcher.set_fan_config(self.curve_manager.config)
         if self.curve_manager.config.get("manage_os_power_profile", False):
             curr_prof = self.hardware.get_current_profile()
+        if self._virtual_turbo_active:
+            if curr_prof in ("balanced-performance", "performance"):
+                curr_prof = "turbo"
+            else:
+                self._virtual_turbo_active = False
             if (curr_prof or "").lower() in ("low-power", "eco"):
                 self.hardware.apply_cpu_tuning_for_profile(curr_prof, self.curve_manager.config)
 
@@ -3913,6 +3987,9 @@ if (!alreadyAdded) {
             self._last_profile_apply_error = msg
             return False
         self._last_profile_apply_error = ""
+        self._virtual_turbo_active = (
+            profile == "turbo" and "turbo" not in self.hardware.get_available_profiles()
+        )
         if self.curve_manager.config.get("manage_os_power_profile", False):
             self.hardware.apply_cpu_tuning_for_profile(profile, self.curve_manager.config)
         self.status_label.setText(f"MODO: {profile.upper()}")
@@ -4145,6 +4222,11 @@ if (!alreadyAdded) {
     def _update_tray_menu(self):
         self._update_power_mode_options(self.hardware.is_on_ac())
         curr_prof = self.hardware.get_current_profile()
+        if self._virtual_turbo_active:
+            if curr_prof in ("balanced-performance", "performance"):
+                curr_prof = "turbo"
+            else:
+                self._virtual_turbo_active = False
         prof = curr_prof.upper()
         temps = self.hardware.get_temperatures()
         preset = self.curve_worker.override_preset_name or self.curve_manager.config.get("selected_preset_cpu", "")
@@ -4300,11 +4382,13 @@ StartupNotify=false
         if not os.path.isfile(target_script):
             target_script = os.path.abspath(__file__)
 
-        # Release IPC server so the restarted instance does not exit as a duplicate.
+        # Release IPC server and single-instance lock so the restarted instance does not exit as a duplicate.
         if hasattr(self, "_ipc_server") and self._ipc_server is not None:
             self._ipc_server.close()
             self._ipc_server = None
         QLocalServer.removeServer(IPC_SERVER_NAME)
+        _release_instance_lock()
+        logger.info("Action: _update_and_restart_app spawning restarted instance")
 
         try:
             env = os.environ.copy()
@@ -4320,6 +4404,96 @@ StartupNotify=false
             return
 
         self._quit_app()
+
+    def _clear_app_caches(self):
+        removed_items = 0
+        freed_bytes = 0
+
+        def _dir_size(path: str) -> int:
+            total = 0
+            for root_dir, _, files in os.walk(path):
+                for fn in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root_dir, fn))
+                    except OSError:
+                        pass
+            return total
+
+        # 1. Remove __pycache__ in installed dir and source repo (if present)
+        candidate_roots = [
+            os.path.dirname(os.path.abspath(__file__)),
+            os.path.expanduser("~/.local/share/damx-profile-manager"),
+        ]
+        source_dir = self._find_source_repo_dir()
+        if source_dir:
+            candidate_roots.append(source_dir)
+
+        seen_dirs = set()
+        for root_path in candidate_roots:
+            if not root_path or not os.path.isdir(root_path):
+                continue
+            for pycache in glob.glob(os.path.join(root_path, "**", "__pycache__"), recursive=True):
+                norm = os.path.abspath(pycache)
+                if norm in seen_dirs:
+                    continue
+                seen_dirs.add(norm)
+                try:
+                    freed_bytes += _dir_size(norm)
+                    shutil.rmtree(norm)
+                    removed_items += 1
+                except OSError as e:
+                    logger.warning(f"Failed to remove pycache {norm}: {e}")
+
+        # 2. Remove ~/.cache/damx
+        user_cache_dir = os.path.expanduser("~/.cache/damx")
+        if os.path.isdir(user_cache_dir):
+            try:
+                freed_bytes += _dir_size(user_cache_dir)
+                shutil.rmtree(user_cache_dir)
+                removed_items += 1
+            except OSError as e:
+                logger.warning(f"Failed to remove cache dir {user_cache_dir}: {e}")
+
+        # 3. Remove stale /tmp/damx-* files (preserving active lock and IPC socket)
+        active_paths = {
+            os.path.abspath(INSTANCE_LOCK_PATH),
+            os.path.abspath(f"/tmp/{IPC_SERVER_NAME}"),
+        }
+        for tmp_path in glob.glob("/tmp/damx-*"):
+            abs_tmp = os.path.abspath(tmp_path)
+            if abs_tmp in active_paths:
+                continue
+            try:
+                if os.path.isdir(abs_tmp):
+                    freed_bytes += _dir_size(abs_tmp)
+                    shutil.rmtree(abs_tmp)
+                else:
+                    freed_bytes += os.path.getsize(abs_tmp)
+                    os.remove(abs_tmp)
+                removed_items += 1
+            except OSError as e:
+                logger.warning(f"Failed to remove temp path {abs_tmp}: {e}")
+
+        # 4. Remove old rotated log files (keep active damx.log)
+        log_dir = os.path.expanduser("~/.config/damx/logs")
+        if os.path.isdir(log_dir):
+            for rotated in glob.glob(os.path.join(log_dir, "damx.log.*")):
+                try:
+                    freed_bytes += os.path.getsize(rotated)
+                    os.remove(rotated)
+                    removed_items += 1
+                except OSError as e:
+                    logger.warning(f"Failed to remove old log {rotated}: {e}")
+
+        freed_kb = freed_bytes / 1024.0
+        logger.info(f"Action: _clear_app_caches removed={removed_items} freed={freed_kb:.1f}KB")
+        self._message(
+            "info",
+            "Limpeza Concluída",
+            f"Caches e arquivos temporários limpos com sucesso.\n\n"
+            f"Itens removidos: {removed_items}\n"
+            f"Espaço liberado: {freed_kb:.1f} KB",
+        )
 
     def _reinstall_menu_entry(self):
         dest_dir = os.path.expanduser("~/.local/share/applications")
@@ -4402,6 +4576,39 @@ Exec=env QT_QPA_PLATFORM="wayland;xcb" python3 "{script_path}" --set-mode balanc
 
 
 IPC_SERVER_NAME = f"damx-profile-manager-ipc-{os.getuid()}"
+INSTANCE_LOCK_PATH = f"/tmp/damx-profile-manager-{os.getuid()}.lock"
+_INSTANCE_LOCK_FD: Optional[int] = None
+
+
+def _acquire_instance_lock() -> bool:
+    """Acquire an exclusive non-blocking file lock to prevent multiple DAMX GUI instances."""
+    global _INSTANCE_LOCK_FD
+    if _INSTANCE_LOCK_FD is not None:
+        return True
+    try:
+        fd = os.open(INSTANCE_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        _INSTANCE_LOCK_FD = fd
+        return True
+    except (BlockingIOError, OSError):
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        return False
+
+
+def _release_instance_lock():
+    global _INSTANCE_LOCK_FD
+    if _INSTANCE_LOCK_FD is not None:
+        try:
+            fcntl.flock(_INSTANCE_LOCK_FD, fcntl.LOCK_UN)
+            os.close(_INSTANCE_LOCK_FD)
+        except OSError:
+            pass
+        _INSTANCE_LOCK_FD = None
 
 
 def _notify_existing_instance(minimized: bool, set_mode: Optional[str] = None) -> Optional[bool]:
@@ -4442,12 +4649,25 @@ def main():
 
     existing_result = _notify_existing_instance(start_minimized, set_mode=set_mode)
     if existing_result is not None:
+        logger.info(f"Single-instance IPC handled existing instance (set_mode={set_mode}, ok={existing_result})")
         if set_mode and existing_result:
             print(f"OK:{set_mode}")
         elif set_mode:
             print("Falha: a instância ativa não confirmou a troca de modo.", file=sys.stderr)
         sys.exit(0 if existing_result else 1)
 
+    if not _acquire_instance_lock():
+        # Another instance owns the lock (e.g. still starting up); retry IPC briefly and exit.
+        for _ in range(5):
+            time.sleep(0.2)
+            retry_res = _notify_existing_instance(start_minimized, set_mode=set_mode)
+            if retry_res is not None:
+                logger.info(f"Single-instance lock busy; IPC retry succeeded (ok={retry_res})")
+                sys.exit(0 if retry_res else 1)
+        logger.warning("Duplicate DAMX instance blocked by single-instance file lock")
+        sys.exit(0 if not set_mode else 1)
+
+    logger.info(f"Starting DAMX-GUI PID={os.getpid()} minimized={start_minimized} set_mode={set_mode}")
     app.setQuitOnLastWindowClosed(False)
 
     window = MainWindow()
